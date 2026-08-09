@@ -2389,9 +2389,57 @@ impl DrawContext<'_> {
 
     /// Draw any text for the current view.
     pub fn draw_text(&mut self, canvas: &Canvas) {
-        if let Some(paragraph) = self.text_context.text_paragraphs.get(self.current) {
-            let origin = text_origin(self.style, self.current, self.bounds(), paragraph);
-            paragraph.paint(canvas, origin);
+        // ── New shaped-text path ──────────────────────────────────────────────
+        if let Some(shaped) = self.text_context.text_shaped.get(self.current) {
+            if shaped.lines.is_empty() {
+                return;
+            }
+
+            let bounds = self.bounds();
+            let (base_x, base_y) = text_origin(self.style, self.current, bounds, shaped.height());
+
+            for line in &shaped.lines {
+                for run in &line.runs {
+                    canvas.draw_text_blob(
+                        &run.blob,
+                        skia_safe::Point::new(base_x + run.x_offset, base_y),
+                        &run.paint,
+                    );
+
+                    // Underline.
+                    if run.underline {
+                        let lm = &line.metrics;
+                        let y = base_y + run.baseline_y + lm.descent as f32 * 0.3;
+                        let x_start = base_x + run.x_offset;
+                        let x_end = x_start
+                            + run.clusters.iter().map(|c| c.x + c.advance).fold(0.0f32, f32::max);
+                        let mut paint = run.decoration_paint.clone();
+                        paint.set_stroke_width(1.0);
+                        canvas.draw_line(
+                            skia_safe::Point::new(x_start, y),
+                            skia_safe::Point::new(x_end, y),
+                            &paint,
+                        );
+                    }
+
+                    // Strikethrough.
+                    if run.strikethrough {
+                        let lm = &line.metrics;
+                        let y = base_y + run.baseline_y - lm.ascent as f32 * 0.4;
+                        let x_start = base_x + run.x_offset;
+                        let x_end = x_start
+                            + run.clusters.iter().map(|c| c.x + c.advance).fold(0.0f32, f32::max);
+                        let mut paint = run.decoration_paint.clone();
+                        paint.set_stroke_width(1.0);
+                        canvas.draw_line(
+                            skia_safe::Point::new(x_start, y),
+                            skia_safe::Point::new(x_end, y),
+                            &paint,
+                        );
+                    }
+                }
+            }
+            return;
         }
     }
 }
