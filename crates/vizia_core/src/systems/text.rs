@@ -22,15 +22,10 @@ pub(crate) fn text_system(cx: &mut Context) {
     let dirty_entities = std::mem::take(&mut cx.style.text_construction);
     for entity in dirty_entities {
         if cx.style.text.contains(entity) && cx.style.has_own_box(entity) {
-            if let Some(pre_shaped) = build_pre_shaped_text(
-                entity,
-                &mut cx.style,
-                &cx.tree,
-                &mut cx.text_context.font_collection,
-            ) {
-                let shaped = ShapedText::new(pre_shaped);
-                cx.text_context.text_shaped.insert(entity, shaped);
-            }
+            let pre_shaped =
+                build_pre_shaped_text(entity, &mut cx.style, &cx.tree, &mut cx.text_context);
+            let shaped = ShapedText::new(pre_shaped);
+            cx.text_context.text_shaped.insert(entity, shaped);
 
             cx.style.needs_relayout(entity);
             cx.style.needs_text_layout(entity);
