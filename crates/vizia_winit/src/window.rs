@@ -103,8 +103,6 @@ impl WinState {
             (window, config)
         };
 
-        window.set_ime_allowed(true);
-
         let raw_window_handle = window.window_handle().unwrap().as_raw();
 
         let gl_display = gl_config.display();
@@ -604,6 +602,10 @@ impl View for Window {
                 } else {
                     WindowLevel::Normal
                 });
+            }
+
+            WindowEvent::SetImeAllowed(allowed) => {
+                self.window().set_ime_allowed(*allowed);
             }
 
             WindowEvent::SetImeCursorArea(position, size) => {

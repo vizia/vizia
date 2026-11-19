@@ -8,7 +8,7 @@ gap and planned solution documented below.
 | Requirement | Current branch | Solution for gaps |
 |---|---|---|
 | COLRv1 emoji rendering | [x] Shaped through Skia's color-font-capable text path. | |
-| Windows emoji picker | [x] The Windows `Win+.` picker is an OS shortcut; textbox character input accepts its committed text. | |
+| Windows emoji picker | [x] IME is enabled only while a textbox is editing (`WindowEvent::SetImeAllowed`), because Windows shows the `Win+.` picker only for a window with an active IME context. Previously it was enabled once at window creation, before any field had focus. | |
 | ClearType on Windows | [ ] Skia font edging uses subpixel antialiasing, but the GPU surface does not guarantee Windows LCD ClearType. Keep Skia and document the rendering limitation rather than add a separate Windows text renderer. | |
 | Sharp caret | [x] Caret is drawn as a one-physical-pixel rectangle at a rounded coordinate. | |
 | Up/Down navigation reaches lines correctly | [x] Delegated to Parley's `PlainEditor` cursor driver. | |

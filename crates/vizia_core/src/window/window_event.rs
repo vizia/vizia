@@ -159,6 +159,8 @@ pub enum WindowEvent {
     ImeCommit(String),
     /// Emitted when an input method (IME) changes the preedit string.
     ImePreedit(String, Option<(usize, usize)>),
+    /// Emitted to enable or disable the input method (IME) for the window.
+    SetImeAllowed(bool),
     /// Emitted when the input method (IME) area needs to be updated.
     SetImeCursorArea((u32, u32), (u32, u32)),
     /// Emitted when a keyboard key is pressed.

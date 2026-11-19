@@ -2434,6 +2434,10 @@ where
                     self.last_history_edit = None;
                     self.edit = true;
                     self.edited_since_focus = false;
+                    // Windows only offers its emoji picker while IME is enabled for the focused field.
+                    if !cx.is_read_only() {
+                        cx.emit(WindowEvent::SetImeAllowed(true));
+                    }
                     cx.focus_with_visibility(true);
                     cx.capture();
                     self.reset_caret_timer(cx);
@@ -2489,6 +2493,12 @@ where
             TextEvent::EndEdit => {
                 self.last_history_edit = None;
                 self.edit = false;
+                // Focus has already moved, so a textbox that took it keeps IME enabled.
+                if !(cx.focused() != cx.current
+                    && cx.text_context.plain_editors.contains(cx.focused()))
+                {
+                    cx.emit(WindowEvent::SetImeAllowed(false));
+                }
                 cx.release();
                 cx.stop_timer(self.caret_timer);
 
