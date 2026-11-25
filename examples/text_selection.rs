@@ -14,6 +14,7 @@ fn main() -> Result<(), ApplicationError> {
     Application::new(|cx| {
         let editable_text = Signal::new(String::from("Focused textboxes keep their own selection."));
 
+        Window::new(cx, move |cx| {
         VStack::new(cx, |cx| {
             Label::new(cx, "Selectable label text")
                 .font_size(24.0)
@@ -59,8 +60,9 @@ fn main() -> Result<(), ApplicationError> {
         .height(Stretch(1.0))
         .padding(Pixels(28.0))
         .vertical_gap(Pixels(18.0));
+        })
+        .title("Text Selection")
+        .inner_size((720, 620));
     })
-    .title("Text Selection")
-    .inner_size((720, 620))
     .run()
 }
