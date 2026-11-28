@@ -1016,6 +1016,9 @@ fn link_style_data(
     if style.alignment.link(entity, matched_rules) {
         should_relayout = true;
         should_redraw = true;
+        // A paragraph takes its text align from the alignment of its own view. Reflowing a view
+        // without text would only rebuild the paragraphs below it, which don't read it.
+        should_reflow |= style.text.contains(entity);
     }
 
     if style.wrap.link(entity, matched_rules) {
@@ -1026,6 +1029,9 @@ fn link_style_data(
     // Background
     if style.background_color.link(entity, matched_rules, &style.custom_color_props) {
         should_redraw = true;
+        // A span's background is painted by the paragraph it's shaped into. Any other view draws
+        // its own, and reflowing it would rebuild every paragraph below it.
+        should_reflow |= style.text_span.get(entity).copied().unwrap_or_default();
     }
 
     if style.background_image.link(entity, matched_rules) {
