@@ -656,7 +656,7 @@ fn draw_bounds(
     tree: &Tree<Entity>,
     entity: Entity,
 ) -> DrawBounds {
-    let mut own = decorated_bounds(style, cache, entity);
+    let mut own = decorated_bounds(style, cache, tree, entity);
 
     let mut clipped = BoundingBox::default();
     let mut escaped = BoundingBox::default();
@@ -701,8 +701,55 @@ fn draw_bounds(
     DrawBounds { own, clipped, escaped, escapes_clip }
 }
 
+/// Returns the blur radius of a shadow in logical pixels, if it has a blur.
+fn shadow_blur(shadow: &Shadow) -> Option<f32> {
+    shadow.blur_radius.as_ref().and_then(Length::to_px).filter(|radius| *radius > 0.0)
+}
+
+/// Returns true if an entity has an outer shadow with a blur. Its draw bounds depend on the
+/// transforms of its ancestors as well as its own, see [`shadow_blur_stretch`].
+pub(crate) fn has_blurred_shadow(style: &Style, entity: Entity) -> bool {
+    style.shadow.get_resolved(entity, &style.custom_shadow_props).is_some_and(|shadows| {
+        shadows.iter().any(|shadow| !shadow.inset && shadow_blur(shadow).is_some())
+    })
+}
+
+/// How much further a shadow blur reaches along the x and y axes of its view than it would without
+/// a transform, given the transform of the view in window coordinates.
+///
+/// With `respect_ctm`, Skia blurs a shadow in window coordinates with its sigma scaled by
+/// `map_radius`, the geometric mean of how far the transform stretches each axis, so the blur
+/// reaches equally far in every direction. A margin in view coordinates only grows by how far the
+/// transform stretches it, which falls short of the blur on an axis the transform squashes more
+/// than the other.
+///
+/// Under a scale and translation each view axis maps onto one window axis, so each gets exactly
+/// the margin its blur needs. Otherwise a margin grows along a window axis by the sum of that
+/// axis's row of the transform, and both view axes get what the smaller row needs. Neither factor
+/// is below one, so no bounds shrink, and those under no transform, a uniform scale or a rotation
+/// are unchanged.
+fn shadow_blur_stretch(transform: &Matrix) -> (f32, f32) {
+    let at_least_one = |stretch: f32| if stretch.is_finite() { stretch.max(1.0) } else { 1.0 };
+    let (sx, sy) = (transform.scale_x().abs(), transform.scale_y().abs());
+    if is_scale_translate(transform) {
+        return (at_least_one((sy / sx).sqrt()), at_least_one((sx / sy).sqrt()));
+    }
+    let Some(reach) = transform.map_radius(1.0) else {
+        return (1.0, 1.0);
+    };
+    let x = sx + transform.skew_x().abs();
+    let y = transform.skew_y().abs() + sy;
+    let stretch = at_least_one(reach / x.min(y));
+    (stretch, stretch)
+}
+
 /// Returns the layout bounds of an entity expanded by its shadows and outline.
-fn decorated_bounds(style: &Style, cache: &CachedData, entity: Entity) -> BoundingBox {
+fn decorated_bounds(
+    style: &Style,
+    cache: &CachedData,
+    tree: &Tree<Entity>,
+    entity: Entity,
+) -> BoundingBox {
     let mut layout_bounds = cache.bounds.get(entity).copied().unwrap_or_default();
     if !is_non_empty(&layout_bounds) {
         return BoundingBox::default();
@@ -710,6 +757,7 @@ fn decorated_bounds(style: &Style, cache: &CachedData, entity: Entity) -> Boundi
 
     if let Some(shadows) = style.shadow.get_resolved(entity, &style.custom_shadow_props) {
         let original_bounds = layout_bounds;
+        let mut blur_stretch = None;
 
         for shadow in shadows.iter().filter(|shadow| !shadow.inset) {
             let mut shadow_bounds = original_bounds;
@@ -721,8 +769,13 @@ fn decorated_bounds(style: &Style, cache: &CachedData, entity: Entity) -> Boundi
 
             shadow_bounds = shadow_bounds.offset(x, y);
 
-            if let Some(blur_radius) = shadow.blur_radius.as_ref().and_then(Length::to_px) {
-                shadow_bounds = shadow_bounds.expand(blur_radius * scale_factor * BLUR_SUPPORT);
+            if let Some(blur_radius) = shadow_blur(shadow) {
+                let (x, y) = *blur_stretch.get_or_insert_with(|| {
+                    shadow_blur_stretch(&cache.absolute_transform(tree, entity))
+                });
+                let reach = blur_radius * scale_factor * BLUR_SUPPORT;
+                shadow_bounds =
+                    shadow_bounds.expand_sides(reach * x, reach * y, reach * x, reach * y);
             }
 
             if let Some(spread_radius) = shadow.spread_radius.as_ref().and_then(Length::to_px) {
@@ -1030,6 +1083,34 @@ mod tests {
         for matrix in matrices {
             assert_eq!(is_identity(&matrix), matrix.is_identity());
             assert_eq!(is_scale_translate(&matrix), matrix.is_scale_translate());
+        }
+    }
+
+    #[test]
+    fn shadow_blur_stretch_only_grows_a_squashed_axis() {
+        let cases = [
+            (Matrix::new_identity(), (1.0, 1.0)),
+            (Matrix::scale((2.0, 2.0)), (1.0, 1.0)),
+            (Matrix::rotate_deg(30.0), (1.0, 1.0)),
+            // sqrt(0.25 / 0.5) on x, sqrt(0.5 / 0.25) on y
+            (Matrix::scale((0.5, 0.25)), (1.0, std::f32::consts::SQRT_2)),
+            // sqrt(0.5 / 2) on x, sqrt(2 / 0.5) on y
+            (Matrix::scale((2.0, 0.5)), (1.0, 2.0)),
+            (Matrix::scale((0.25, 1.0)), (2.0, 1.0)),
+            // Scaling after rotating: map_radius sqrt(0.875 * 0.5449) = 0.6905 over the row sum
+            // 0.125 + 0.2165 = 0.3415.
+            (Matrix::scale((1.0, 0.25)) * Matrix::rotate_deg(30.0), (2.021849, 2.021849)),
+            // These flatten everything onto a line, so nothing is painted.
+            (Matrix::scale((0.0, 1.0)), (1.0, 1.0)),
+            (Matrix::new_all(0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0), (1.0, 1.0)),
+        ];
+        for (matrix, (x, y)) in cases {
+            let stretch = shadow_blur_stretch(&matrix);
+            assert!(
+                (stretch.0 - x).abs() < 1e-5 && (stretch.1 - y).abs() < 1e-5,
+                "{matrix:?}: {stretch:?}, expected {:?}",
+                (x, y)
+            );
         }
     }
 
@@ -1703,6 +1784,160 @@ mod tests {
                 "scale {scale}: reach {doubled} when scaled, {plain} when not"
             );
             draw(scale, Some(Transform::Rotate(Angle::Deg(45.0))));
+        }
+    }
+
+    fn scale_xy(x: f32, y: f32) -> Transform {
+        use vizia_style::PercentageOrNumber::Number;
+        Transform::Scale((Number(x), Number(y)))
+    }
+
+    // A shadow under a transform that scales one axis more than the other stays inside its draw
+    // bounds, whether the transform is on the view itself or on its parent.
+    #[test]
+    fn shadow_under_a_non_uniform_transform_is_covered_by_its_bounds() {
+        let transforms = [
+            vec![scale_xy(0.5, 0.25)],
+            vec![scale_xy(2.0, 0.5)],
+            vec![scale_xy(0.25, 1.0)],
+            vec![scale_xy(1.0, 0.1)],
+            vec![scale_xy(1.0, 0.25), Transform::Rotate(Angle::Deg(30.0))],
+            vec![Transform::Rotate(Angle::Deg(30.0)), scale_xy(1.0, 0.25)],
+        ];
+        for scale in [1.0, 2.0] {
+            for transform in &transforms {
+                for on_parent in [false, true] {
+                    let mut cx = Context::new();
+                    let shadow = Shadow::from("0px 0px 20px rgb(0, 0, 0)");
+                    let transformed = if on_parent {
+                        let parent = Element::new(&mut cx)
+                            .position_type(PositionType::Absolute)
+                            .left(Pixels(100.0))
+                            .top(Pixels(60.0))
+                            .size(Pixels(40.0))
+                            .transform(transform.clone())
+                            .entity();
+                        cx.with_current(parent, |cx| {
+                            blur_box(cx, 0.0, 0.0, 40.0).shadow(shadow);
+                        });
+                        parent
+                    } else {
+                        blur_box(&mut cx, 100.0, 60.0, 40.0)
+                            .shadow(shadow)
+                            .transform(transform.clone())
+                            .entity()
+                    };
+                    cover_window(&mut cx);
+                    let mut backend = blur_backend(cx, scale, 300.0, 200.0);
+                    let mut surface = blur_surface(300.0, 200.0, scale);
+                    let mut dirty = blur_surface(300.0, 200.0, scale);
+                    backend.draw(Entity::root(), &mut surface, &mut dirty);
+
+                    let painted = painted_extent(&mut surface);
+                    let cx = backend.context();
+                    let bounds = screen_bounds(&cx.style, &mut cx.cache, &cx.tree, transformed);
+                    assert!(
+                        is_non_empty(&painted) && covers(&bounds, &painted),
+                        "scale {scale}, {transform:?}, on parent {on_parent}: bounds {bounds:?} \
+                         painted {painted:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // Squashing one axis of a shadowed view leaves the bounds along the other axis where they are
+    // without the squash.
+    #[test]
+    fn squashing_one_axis_leaves_the_bounds_of_the_other() {
+        for scale in [1.0, 2.0] {
+            let mut cx = Context::new();
+            let glow = blur_box(&mut cx, 100.0, 60.0, 40.0)
+                .shadow(Shadow::from("0px 0px 20px rgb(0, 0, 0)"))
+                .transform(vec![scale_xy(1.0, 0.1)])
+                .entity();
+            let mut backend = blur_backend(cx, scale, 300.0, 200.0);
+            let cx = backend.context();
+            let bounds = screen_bounds(&cx.style, &mut cx.cache, &cx.tree, glow);
+            // The view spans 100 to 140, and a 20px blur reaches 30px past it.
+            let factor = scale as f32;
+            assert_eq!(
+                (bounds.left(), bounds.right()),
+                (70.0 * factor, 170.0 * factor),
+                "scale {scale}: {bounds:?}"
+            );
+        }
+    }
+
+    // A shadow with a negative blur paints sharp, and its bounds cover it.
+    #[test]
+    fn a_negative_blur_leaves_the_shadow_bounds_alone() {
+        let mut cx = Context::new();
+        let shadow = Shadow::new(
+            Length::px(20.0),
+            Length::px(0.0),
+            Some(Length::px(-10.0)),
+            None,
+            Some(Color::black()),
+            false,
+        );
+        let glow = blur_box(&mut cx, 100.0, 60.0, 40.0).shadow(shadow).entity();
+        let mut backend = blur_backend(cx, 1.0, 300.0, 200.0);
+        let cx = backend.context();
+        let bounds = screen_bounds(&cx.style, &mut cx.cache, &cx.tree, glow);
+        assert_eq!(bounds, BoundingBox::from_min_max(100.0, 60.0, 160.0, 100.0));
+    }
+
+    // Changing the transform of a parent to one that squashes an axis repaints all of the glow of
+    // its child, as a full repaint does.
+    #[test]
+    fn a_parent_transform_change_repaints_all_of_a_child_glow() {
+        use vizia_style::LengthOrPercentage;
+        let squash = vec![
+            Transform::Translate((LengthOrPercentage::px(0.0), LengthOrPercentage::px(120.0))),
+            scale_xy(2.0, 0.5),
+        ];
+        for scale in [1.0, 2.0] {
+            let mut results = Vec::new();
+            for changed in [false, true] {
+                let mut cx = Context::new();
+                let parent = Element::new(&mut cx)
+                    .position_type(PositionType::Absolute)
+                    .left(Pixels(100.0))
+                    .top(Pixels(60.0))
+                    .size(Pixels(40.0))
+                    .entity();
+                cx.with_current(parent, |cx| {
+                    blur_box(cx, 0.0, 0.0, 40.0).shadow(Shadow::from("0px 0px 20px rgb(0, 0, 0)"));
+                });
+                if !changed {
+                    cx.style.transform.insert(parent, squash.clone());
+                }
+                cover_window(&mut cx);
+                let mut backend = blur_backend(cx, scale, 240.0, 300.0);
+                let mut surface = blur_surface(240.0, 300.0, scale);
+                let mut dirty = blur_surface(240.0, 300.0, scale);
+                backend.draw(Entity::root(), &mut surface, &mut dirty);
+                if changed {
+                    let cx = backend.context();
+                    cx.style.transform.insert(parent, squash.clone());
+                    cx.needs_retransform(parent);
+                    backend.process_visual_updates();
+                    backend.draw(Entity::root(), &mut surface, &mut dirty);
+                }
+                results.push(all_pixels(&mut surface));
+            }
+            assert!(results[0].iter().any(|pixel| pixel.0 != 0), "scale {scale}: nothing painted");
+            if let Some(index) = (0..results[0].len()).find(|&i| results[0][i] != results[1][i]) {
+                let width = (240.0 * scale) as usize;
+                panic!(
+                    "scale {scale}: full and partial repaints differ at ({}, {}): {:?} vs {:?}",
+                    index % width,
+                    index / width,
+                    results[0][index],
+                    results[1][index]
+                );
+            }
         }
     }
 
