@@ -14,7 +14,13 @@ use crate::{cache::CachedData, prelude::*};
 
 pub(crate) fn text_system(cx: &mut Context) {
     let _scope = crate::profiling::scope("text_system");
-    if cx.style.text.is_empty() || cx.style.text_construction.is_empty() {
+    if cx.style.text.is_empty() {
+        // With no text there is nothing to build, and text set later marks its own entity, so the
+        // marks are dropped here rather than walked in the first frame that has text.
+        cx.style.text_construction.clear();
+        return;
+    }
+    if cx.style.text_construction.is_empty() {
         return;
     }
 
@@ -794,18 +800,94 @@ mod tests {
         binding_system(&mut backend.0);
         style_system(&mut backend.0);
         text_system(&mut backend.0);
-        backend.0.style.text_construction.clear();
 
         for logical_size in [10.0, 16.0, 12.0] {
+            // The layout pass clears this set each frame. The walk marks it too, so it shows whether
+            // the walk ran.
+            backend.0.style.text_layout.clear();
             size.set(logical_size);
             binding_system(&mut backend.0);
             style_system(&mut backend.0);
             text_system(&mut backend.0);
-            assert!(backend.0.style.text_construction.contains(&container));
+            assert!(backend.0.style.text_layout.contains(&container));
             assert!(
-                !backend.0.style.text_construction.contains(&leaf),
+                !backend.0.style.text_layout.contains(&leaf),
                 "a text-free tree has no paragraph to rebuild below the container"
             );
+            assert!(
+                backend.0.style.text_construction.is_empty(),
+                "marks left after a text-free frame: {:?}",
+                backend.0.style.text_construction
+            );
+        }
+    }
+
+    #[test]
+    fn text_free_frames_do_not_pile_up_text_construction_marks() {
+        let mut cx = Context::default();
+        let rebuild = Signal::new(0u32);
+        Binding::new(&mut cx, rebuild, |cx| {
+            Element::new(cx).font_size(12.0);
+        });
+        let mut backend = BackendContext::new(cx);
+        let frames = 8;
+        for frame in 1..=frames {
+            rebuild.set(frame);
+            binding_system(&mut backend.0);
+            style_system(&mut backend.0);
+            text_system(&mut backend.0);
+        }
+
+        let marks = &backend.0.style.text_construction;
+        let removed =
+            marks.iter().filter(|entity| !backend.0.entity_manager.is_alive(**entity)).count();
+        assert!(
+            marks.is_empty(),
+            "{} marks left after {frames} text-free frames, {removed} of them on removed views",
+            marks.len()
+        );
+    }
+
+    #[test]
+    fn the_first_frame_with_text_only_walks_its_own_marks() {
+        let mut cx = Context::default();
+        let size = Signal::new(16.0f32);
+        let mut leaf = Entity::null();
+        let container = HStack::new(&mut cx, |cx| {
+            leaf = Element::new(cx).entity();
+        })
+        .font_size(size)
+        .entity();
+        let mut backend = BackendContext::new(cx);
+        backend.set_scale_factor(2.0);
+        binding_system(&mut backend.0);
+        style_system(&mut backend.0);
+        text_system(&mut backend.0);
+
+        // Text-free frames that change the container's font size.
+        for logical_size in [10.0, 12.0] {
+            size.set(logical_size);
+            binding_system(&mut backend.0);
+            style_system(&mut backend.0);
+            text_system(&mut backend.0);
+        }
+
+        // The first text arrives below the container, which does not change in this frame.
+        let mut label = Entity::null();
+        backend.0.with_current(container, |cx| label = Label::new(cx, "late").entity());
+        binding_system(&mut backend.0);
+        style_system(&mut backend.0);
+        // `text_system` runs the walk itself; this one only exposes the set before it is consumed.
+        text_invalidation_system(&mut backend.0);
+        let marks = &backend.0.style.text_construction;
+        assert!(marks.contains(&label), "the late label marks itself: {marks:?}");
+        assert!(
+            !marks.contains(&container) && !marks.contains(&leaf),
+            "a text-free frame's marks reached the first frame with text: {marks:?}"
+        );
+        text_system(&mut backend.0);
+        for actual in paragraph_font_sizes(&mut backend.0, label) {
+            assert_eq!(actual, 24.0, "the late label at the container's current font size");
         }
     }
 
