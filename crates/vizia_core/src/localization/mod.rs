@@ -184,12 +184,16 @@
 //!   the instant it denotes, in UTC, whatever its time zone
 //! - Civil datetimes like [`jiff::civil::DateTime`] have no time zone and are automatically assumed to be in UTC
 //!
-//! For custom formatting, you can use pre-formatted date strings:
+//! For custom formatting, pre-format the date in Rust and pass the string to a message that uses it directly
+//! (`DATETIME` only formats a timestamp or a number of milliseconds, and shows `DATETIME()` for anything else):
+//! ```ftl
+//! event-date-text = Event date: { $date }
+//! ```
 //! ```ignore
 //! # use vizia_core::prelude::*;
 //! # let mut cx = &mut Context::default();
 //! let formatted_date = "April 13, 2026".to_string();
-//! Label::new(cx, Localized::new("event-date").arg("date", formatted_date));
+//! Label::new(cx, Localized::new("event-date-text").arg("date", formatted_date));
 //! ```
 use crate::context::LocalizationContext;
 use crate::prelude::*;
