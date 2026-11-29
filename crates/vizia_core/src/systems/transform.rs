@@ -95,13 +95,25 @@ enum TransformChange {
     NewShape,
 }
 
-/// Returns true if the 2x2 part `new` is `old` scaled by the same factor on both axes. Both must be
-/// invertible, since a zero matrix passes the check against any other.
+/// How far apart, relative to their size, two cross products of a uniform rescale may be. Each
+/// coefficient of a transform is rounded once or twice as the transform is composed, and each
+/// product once more, so the two sides of an exact rescale can differ in their last few bits.
+const RESCALE_TOLERANCE: f32 = 8.0 * f32::EPSILON;
+
+/// Returns true if the 2x2 part `new` is `old` scaled by the same factor on both axes, up to the
+/// rounding of their coefficients. Both must be invertible, since a zero matrix passes the check
+/// against any other.
+///
+/// A change this cannot tell apart from a new shape counts as one, which only costs a walk of the
+/// subtree. One it takes for a rescale changes how far a blur reaches by a fraction of about the
+/// tolerance, far less than a pixel.
 fn is_uniform_rescale(old: [f32; 4], new: [f32; 4]) -> bool {
     let invertible = |[a, b, c, d]: [f32; 4]| a * d - b * c != 0.0;
-    invertible(old)
-        && invertible(new)
-        && (0..4).all(|i| (i + 1..4).all(|j| new[i] * old[j] == new[j] * old[i]))
+    let proportional = |i: usize, j: usize| {
+        let (a, b) = (new[i] * old[j], new[j] * old[i]);
+        (a - b).abs() <= RESCALE_TOLERANCE * (a.abs() + b.abs())
+    };
+    invertible(old) && invertible(new) && (0..4).all(|i| (i + 1..4).all(|j| proportional(i, j)))
 }
 
 /// Recomputes the local transform of an entity and returns how it changed.
@@ -318,12 +330,16 @@ mod tests {
         assert!(!redraw_list.contains(&b));
     }
 
-    fn scale(cx: &mut Context, entity: Entity, x: f32, y: f32) {
-        use vizia_style::PercentageOrNumber::Number;
-        cx.style.transform.insert(entity, vec![Transform::Scale((Number(x), Number(y)))]);
+    fn set_transform(cx: &mut Context, entity: Entity, transform: Vec<Transform>) {
+        cx.style.transform.insert(entity, transform);
         cx.needs_retransform(entity);
         cx.windows.get_mut(&Entity::root()).unwrap().redraw_list.clear();
         transform_system(cx);
+    }
+
+    fn scale(cx: &mut Context, entity: Entity, x: f32, y: f32) {
+        use vizia_style::PercentageOrNumber::Number;
+        set_transform(cx, entity, vec![Transform::Scale((Number(x), Number(y)))]);
     }
 
     /// Builds root > a > b > c with a blurred shadow on c.
@@ -341,6 +357,33 @@ mod tests {
         let redraw_list = &cx.windows[&Entity::root()].redraw_list;
         assert!(redraw_list.contains(&a));
         assert!(!redraw_list.contains(&c));
+    }
+
+    // Scaling a rotated ancestor by a factor that does not round exactly still counts as a
+    // uniform scale, while scaling one of its axes slightly more than the other does not.
+    #[test]
+    fn a_uniform_scale_of_a_rotated_ancestor_leaves_blurred_shadows_alone() {
+        use vizia_style::PercentageOrNumber::Number;
+        let rotated_scale = |degrees: f32, x: f32, y: f32| {
+            vec![Transform::Rotate(Angle::Deg(degrees)), Transform::Scale((Number(x), Number(y)))]
+        };
+        for degrees in [10.0, 30.0, 45.0, 73.0, 120.0] {
+            for factor in [1.05, 0.9, 1.1, 2.5, 0.333] {
+                let (mut cx, a, c) = setup_blurred();
+                set_transform(&mut cx, a, rotated_scale(degrees, 1.0, 1.0));
+                set_transform(&mut cx, a, rotated_scale(degrees, factor, factor));
+                let redraw_list = &cx.windows[&Entity::root()].redraw_list;
+                assert!(redraw_list.contains(&a));
+                assert!(!redraw_list.contains(&c), "rotate({degrees}deg) scale({factor})");
+
+                set_transform(&mut cx, a, rotated_scale(degrees, factor, factor * 1.001));
+                assert!(
+                    cx.windows[&Entity::root()].redraw_list.contains(&c),
+                    "rotate({degrees}deg) scale({factor}, {})",
+                    factor * 1.001
+                );
+            }
+        }
     }
 
     #[test]

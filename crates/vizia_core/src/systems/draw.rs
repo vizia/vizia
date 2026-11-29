@@ -723,24 +723,21 @@ pub(crate) fn has_blurred_shadow(style: &Style, entity: Entity) -> bool {
 /// transform stretches it, which falls short of the blur on an axis the transform squashes more
 /// than the other.
 ///
-/// Under a scale and translation each view axis maps onto one window axis, so each gets exactly
-/// the margin its blur needs. Otherwise a margin grows along a window axis by the sum of that
-/// axis's row of the transform, and both view axes get what the smaller row needs. Neither factor
-/// is below one, so no bounds shrink, and those under no transform, a uniform scale or a rotation
-/// are unchanged.
+/// Mapped back into view coordinates, the circle the blur reaches in the window becomes an
+/// ellipse, which reaches along each view axis by the length of that axis's row of the inverse
+/// transform. Margins that wide hold everything the blur paints in view coordinates, so they also
+/// hold it after any clip an ancestor applies before its own transform, such as a single hidden
+/// axis under a skew. Under a scale and translation this is `sqrt(|sy / sx|)` on x and
+/// `sqrt(|sx / sy|)` on y. Neither factor is below one, so no bounds shrink, and those under no
+/// transform, a uniform scale or a rotation are unchanged.
 fn shadow_blur_stretch(transform: &Matrix) -> (f32, f32) {
     let at_least_one = |stretch: f32| if stretch.is_finite() { stretch.max(1.0) } else { 1.0 };
-    let (sx, sy) = (transform.scale_x().abs(), transform.scale_y().abs());
-    if is_scale_translate(transform) {
-        return (at_least_one((sy / sx).sqrt()), at_least_one((sx / sy).sqrt()));
-    }
-    let Some(reach) = transform.map_radius(1.0) else {
+    let (Some(reach), Some(inverse)) = (transform.map_radius(1.0), transform.invert()) else {
         return (1.0, 1.0);
     };
-    let x = sx + transform.skew_x().abs();
-    let y = transform.skew_y().abs() + sy;
-    let stretch = at_least_one(reach / x.min(y));
-    (stretch, stretch)
+    let x = inverse.scale_x().hypot(inverse.skew_x());
+    let y = inverse.skew_y().hypot(inverse.scale_y());
+    (at_least_one(reach * x), at_least_one(reach * y))
 }
 
 /// Returns the layout bounds of an entity expanded by its shadows and outline.
@@ -1097,17 +1094,27 @@ mod tests {
             // sqrt(0.5 / 2) on x, sqrt(2 / 0.5) on y
             (Matrix::scale((2.0, 0.5)), (1.0, 2.0)),
             (Matrix::scale((0.25, 1.0)), (2.0, 1.0)),
-            // Scaling after rotating: map_radius sqrt(0.875 * 0.5449) = 0.6905 over the row sum
-            // 0.125 + 0.2165 = 0.3415.
-            (Matrix::scale((1.0, 0.25)) * Matrix::rotate_deg(30.0), (2.021849, 2.021849)),
+            // Scaling after rotating: map_radius sqrt(0.875 * 0.5449) = 0.6905 times the lengths
+            // of the inverse's rows, sqrt(0.75 + 4) and sqrt(0.25 + 12).
+            (Matrix::scale((1.0, 0.25)) * Matrix::rotate_deg(30.0), (1.504854, 2.41666)),
+            // Rotating after scaling blurs like the scale alone.
+            (Matrix::rotate_deg(30.0) * Matrix::scale((1.0, 0.25)), (1.0, 2.0)),
+            // A skew along x: map_radius 2^0.25 times the lengths of the inverse's rows, sqrt(2)
+            // and 1.
+            (Matrix::skew((1.0, 0.0)), (1.681793, 1.189207)),
+            (Matrix::skew((0.0, 1.0)), (1.189207, 1.681793)),
+            // matrix(1, 0, 5, 1, 0, 0): map_radius 26^0.25 times sqrt(26) and 1.
+            (Matrix::skew((5.0, 0.0)), (11.5141, 2.258101)),
             // These flatten everything onto a line, so nothing is painted.
             (Matrix::scale((0.0, 1.0)), (1.0, 1.0)),
             (Matrix::new_all(0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0), (1.0, 1.0)),
+            // map_radius overflows to infinity.
+            (Matrix::scale((2e19, 2e19)), (1.0, 1.0)),
         ];
         for (matrix, (x, y)) in cases {
             let stretch = shadow_blur_stretch(&matrix);
             assert!(
-                (stretch.0 - x).abs() < 1e-5 && (stretch.1 - y).abs() < 1e-5,
+                (stretch.0 / x - 1.0).abs() < 1e-5 && (stretch.1 / y - 1.0).abs() < 1e-5,
                 "{matrix:?}: {stretch:?}, expected {:?}",
                 (x, y)
             );
@@ -1844,6 +1851,100 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Adds a 40px view at (`left`, `top`) that hides its overflow along `y` under a skew along x,
+    /// or along `x` under a skew along y. Its child glows and overflows it by 40px on both sides
+    /// along the hidden axis.
+    fn skewed_clipper(cx: &mut Context, left: f32, top: f32, axis: char, degrees: f32) -> Entity {
+        let (skew, overflowx, overflowy) = match axis {
+            'x' => (Transform::SkewX(Angle::Deg(degrees)), Overflow::Visible, Overflow::Hidden),
+            _ => (Transform::SkewY(Angle::Deg(degrees)), Overflow::Hidden, Overflow::Visible),
+        };
+        let parent = Element::new(cx)
+            .position_type(PositionType::Absolute)
+            .left(Pixels(left))
+            .top(Pixels(top))
+            .size(Pixels(40.0))
+            .overflowx(overflowx)
+            .overflowy(overflowy)
+            .transform(vec![skew])
+            .entity();
+        cx.with_current(parent, |cx| {
+            let child = blur_box(cx, 0.0, 0.0, 40.0);
+            let child = match axis {
+                'x' => child.top(Pixels(-40.0)).height(Pixels(120.0)),
+                _ => child.left(Pixels(-40.0)).width(Pixels(120.0)),
+            };
+            child.shadow(Shadow::from("0px 0px 20px rgb(0, 0, 0)"));
+        });
+        parent
+    }
+
+    // A glow under a skew, clipped by its parent along the axis that the skew slants, stays inside
+    // the parent's draw bounds. The glow beside a slanted edge reaches further along the skewed
+    // axis than across the edge, and the clip cuts away the part of the bounds that would reach
+    // that far after the skew.
+    #[test]
+    fn a_skewed_glow_clipped_along_one_axis_is_covered_by_its_bounds() {
+        for scale in [1.0, 2.0] {
+            for axis in ['x', 'y'] {
+                let mut cx = Context::new();
+                let parent = skewed_clipper(&mut cx, 100.0, 100.0, axis, 45.0);
+                cover_window(&mut cx);
+                let mut backend = blur_backend(cx, scale, 300.0, 240.0);
+                let mut surface = blur_surface(300.0, 240.0, scale);
+                let mut dirty = blur_surface(300.0, 240.0, scale);
+                backend.draw(Entity::root(), &mut surface, &mut dirty);
+
+                let painted = painted_extent(&mut surface);
+                let cx = backend.context();
+                let bounds = screen_bounds(&cx.style, &mut cx.cache, &cx.tree, parent);
+                assert!(
+                    is_non_empty(&painted) && covers(&bounds, &painted),
+                    "scale {scale}, skew {axis}: bounds {bounds:?} painted {painted:?}"
+                );
+            }
+        }
+    }
+
+    // Repainting a view next to a skewed and clipped glow keeps the part of the glow it covers.
+    #[test]
+    fn repainting_beside_a_skewed_clipped_glow_keeps_the_glow() {
+        let mut cx = Context::new();
+        skewed_clipper(&mut cx, 200.0, 60.0, 'x', 60.0);
+        // The clip cuts the glow along y = 60, where the left edge of the skewed child crosses
+        // x = 165.
+        let neighbour = Element::new(&mut cx)
+            .position_type(PositionType::Absolute)
+            .left(Pixels(98.0))
+            .top(Pixels(60.0))
+            .width(Pixels(20.0))
+            .height(Pixels(8.0))
+            .entity();
+        let mut backend = blur_backend(cx, 1.0, 400.0, 160.0);
+        let mut surface = blur_surface(400.0, 160.0, 1.0);
+        let mut dirty = blur_surface(400.0, 160.0, 1.0);
+        let alpha = |surface: &mut skia_safe::Surface| {
+            let pixels = surface.peek_pixels().unwrap();
+            (60..68)
+                .flat_map(|y| (98..118).map(move |x| (x, y)))
+                .map(|point| pixels.get_color(point).a())
+                .collect::<Vec<_>>()
+        };
+
+        backend.draw(Entity::root(), &mut surface, &mut dirty);
+        let full = alpha(&mut surface);
+        assert!(full.iter().any(|&a| a > 4), "the glow reaches the neighbour: {full:?}");
+        backend.context().needs_redraw(neighbour);
+        backend.draw(Entity::root(), &mut surface, &mut dirty);
+        // Under a skew Skia blurs the shape through a mask fitted to the clip, so a partial
+        // repaint can round the glow a level apart from a full paint.
+        let repainted = alpha(&mut surface);
+        assert!(
+            repainted.iter().zip(&full).all(|(&a, &b)| a.abs_diff(b) <= 1),
+            "{repainted:?} vs {full:?}"
+        );
     }
 
     // Squashing one axis of a shadowed view leaves the bounds along the other axis where they are
