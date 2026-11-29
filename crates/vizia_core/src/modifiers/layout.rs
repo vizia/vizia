@@ -233,18 +233,29 @@ pub trait LayoutModifiers: internal::Modifiable {
         SystemFlags::RELAYOUT
     );
 
-    modifier!(
-        /// Set the alignment of the view.
-        alignment,
-        Alignment,
-        SystemFlags::RELAYOUT
-    );
+    /// Set the alignment of the view.
+    fn alignment<U: Into<Alignment>>(mut self, value: impl Res<U>) -> Self {
+        let entity = self.entity();
+        value.set_or_bind(self.context(), move |cx, v| {
+            cx.style.alignment.insert(entity, v.get_value(cx).into());
+            cx.style.system_flags |= SystemFlags::RELAYOUT;
+            cx.set_system_flags(entity, SystemFlags::RELAYOUT);
+
+            // A paragraph takes its text align from the alignment of its own view. Reflowing a
+            // view without text would only rebuild the paragraphs below it, which don't read it.
+            if cx.style.text.contains(entity) {
+                cx.style.needs_text_update(entity);
+            }
+        });
+
+        self
+    }
 
     modifier!(
         /// Set the text direction of the view.
         direction,
         Direction,
-        SystemFlags::RELAYOUT
+        SystemFlags::RELAYOUT | SystemFlags::REFLOW
     );
 
     modifier!(

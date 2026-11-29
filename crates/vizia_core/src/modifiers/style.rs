@@ -429,12 +429,23 @@ pub trait StyleModifiers: internal::Modifiable {
     }
 
     // Background Properties
-    modifier!(
-        /// Sets the background color of the view.
-        background_color,
-        Color,
-        SystemFlags::REDRAW
-    );
+    /// Sets the background color of the view.
+    fn background_color<U: Into<Color>>(mut self, value: impl Res<U>) -> Self {
+        let entity = self.entity();
+        value.set_or_bind(self.context(), move |cx, v| {
+            cx.style.background_color.insert(entity, v.get_value(cx).into());
+            cx.style.system_flags |= SystemFlags::REDRAW;
+            cx.set_system_flags(entity, SystemFlags::REDRAW);
+
+            // A span's background is painted by the paragraph it's shaped into. Any other view
+            // draws its own, and reflowing it would rebuild every paragraph below it.
+            if cx.style.text_span.get(entity).copied().unwrap_or_default() {
+                cx.style.needs_text_update(entity);
+            }
+        });
+
+        self
+    }
 
     modifier!(
         /// Sets the background position of the view.

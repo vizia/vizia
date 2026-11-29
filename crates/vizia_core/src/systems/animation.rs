@@ -110,7 +110,13 @@ pub(crate) fn animation_system(cx: &mut Context) -> bool {
     redraw_entities.extend(cx.style.corner_bottom_left_radius.tick(time));
     redraw_entities.extend(cx.style.corner_bottom_right_radius.tick(time));
     // Background
-    redraw_entities.extend(cx.style.background_color.tick(time));
+    for entity in cx.style.background_color.tick(time) {
+        // A span's background is painted by the paragraph it's shaped into.
+        if cx.style.text_span.get(entity).copied().unwrap_or_default() {
+            reflow_entities.push(entity);
+        }
+        redraw_entities.push(entity);
+    }
     redraw_entities.extend(cx.style.background_image.tick(time));
     redraw_entities.extend(cx.style.background_position.tick(time));
     redraw_entities.extend(cx.style.background_repeat.tick(time));

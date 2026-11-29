@@ -742,6 +742,322 @@ mod tests {
         assert!(!backend.0.style.text_construction.contains(&sibling.get()));
     }
 
+    /// Whether the paragraph of `entity` paints any pixel in pure red.
+    fn paragraph_paints_red(cx: &mut Context, entity: Entity) -> bool {
+        let paragraph =
+            cx.text_context.text_paragraphs.get_mut(entity).expect("paragraph is built");
+        paragraph.layout(400.0);
+        let mut surface =
+            skia_safe::surfaces::raster_n32_premul((400, paragraph.height().ceil() as i32))
+                .unwrap();
+        paragraph.paint(surface.canvas(), (0.0, 0.0));
+        let pixels = surface.peek_pixels().unwrap();
+        let (width, height) = (pixels.width(), pixels.height());
+        (0..height).any(|y| (0..width).any(|x| pixels.get_color((x, y)) == skia_safe::Color::RED))
+    }
+
+    #[test]
+    fn a_stylesheet_background_change_on_a_span_rebuilds_the_rich_paragraph() {
+        let mut cx = Context::default();
+        cx.add_stylesheet(".marked { background-color: #ff0000; }").unwrap();
+        let span = std::cell::Cell::new(Entity::null());
+        let rich = Label::rich(&mut cx, "lead", |cx| {
+            span.set(TextSpan::new(cx, "span", |_| {}).entity());
+        })
+        .entity();
+        let mut backend = BackendContext::new(cx);
+        style_system(&mut backend.0);
+        text_system(&mut backend.0);
+        assert!(!paragraph_paints_red(&mut backend.0, rich));
+
+        for marked in [true, false] {
+            backend.0.style.set_class(&backend.0.tree, span.get(), "marked", marked);
+            style_system(&mut backend.0);
+            text_system(&mut backend.0);
+            assert_eq!(
+                paragraph_paints_red(&mut backend.0, rich),
+                marked,
+                "span background with the class {}",
+                if marked { "added" } else { "removed" }
+            );
+        }
+    }
+
+    #[test]
+    fn a_stylesheet_background_change_outside_a_span_queues_no_paragraph() {
+        let mut cx = Context::default();
+        cx.add_stylesheet(".marked { background-color: #ff0000; }").unwrap();
+        let label = std::cell::Cell::new(Entity::null());
+        let container = VStack::new(&mut cx, |cx| {
+            label.set(Label::new(cx, "label").entity());
+        })
+        .entity();
+        let mut backend = BackendContext::new(cx);
+        style_system(&mut backend.0);
+        text_system(&mut backend.0);
+
+        // A label draws its own background, so only a span's background is in a paragraph.
+        for entity in [container, label.get()] {
+            backend.0.style.set_class(&backend.0.tree, entity, "marked", true);
+        }
+        style_system(&mut backend.0);
+        // `text_system` runs the walk itself; this one only exposes the set before it is consumed.
+        text_invalidation_system(&mut backend.0);
+        assert!(backend.0.style.text_construction.is_empty());
+    }
+
+    #[test]
+    fn a_hover_background_change_on_a_large_tree_queues_no_paragraphs() {
+        let mut cx = Context::default();
+        cx.add_stylesheet(".row:hover { background-color: #ff0000; }").unwrap();
+        let mut rows = Vec::new();
+        VStack::new(&mut cx, |cx| {
+            for _ in 0..100 {
+                let row = HStack::new(cx, |cx| {
+                    for _ in 0..3 {
+                        Label::new(cx, "cell");
+                    }
+                })
+                .class("row")
+                .entity();
+                rows.push(row);
+            }
+        });
+        let mut backend = BackendContext::new(cx);
+        style_system(&mut backend.0);
+        text_system(&mut backend.0);
+
+        for row in rows {
+            backend.0.set_pseudo_class(row, PseudoClassFlags::HOVER, true);
+        }
+        style_system(&mut backend.0);
+        // `text_system` runs the walk itself; this one only exposes the set before it is consumed.
+        text_invalidation_system(&mut backend.0);
+        assert_eq!(backend.0.style.text_construction.len(), 0, "entities queued by a hover");
+    }
+
+    #[test]
+    fn a_bound_background_change_on_a_span_rebuilds_the_rich_paragraph() {
+        let mut cx = Context::default();
+        let color = Signal::new(Color::transparent());
+        let rich = Label::rich(&mut cx, "lead", |cx| {
+            TextSpan::new(cx, "span", |_| {}).background_color(color);
+        })
+        .entity();
+        let mut backend = BackendContext::new(cx);
+        // The first pass links the inline values of the whole tree.
+        binding_system(&mut backend.0);
+        style_system(&mut backend.0);
+        text_system(&mut backend.0);
+        assert!(!paragraph_paints_red(&mut backend.0, rich));
+
+        for (value, red) in [(Color::rgb(255, 0, 0), true), (Color::transparent(), false)] {
+            color.set(value);
+            binding_system(&mut backend.0);
+            style_system(&mut backend.0);
+            text_system(&mut backend.0);
+            assert_eq!(
+                paragraph_paints_red(&mut backend.0, rich),
+                red,
+                "span background {value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bound_background_change_outside_a_span_queues_no_paragraph() {
+        let mut cx = Context::default();
+        let color = Signal::new(Color::transparent());
+        VStack::new(&mut cx, |cx| {
+            Label::new(cx, "label").background_color(color);
+        })
+        .background_color(color);
+        let mut backend = BackendContext::new(cx);
+        // The first pass links the inline values of the whole tree.
+        binding_system(&mut backend.0);
+        style_system(&mut backend.0);
+        text_system(&mut backend.0);
+
+        // A label draws its own background, so only a span's background is in a paragraph.
+        color.set(Color::rgb(255, 0, 0));
+        binding_system(&mut backend.0);
+        style_system(&mut backend.0);
+        // `text_system` runs the walk itself; this one only exposes the set before it is consumed.
+        text_invalidation_system(&mut backend.0);
+        assert!(backend.0.style.text_construction.is_empty());
+    }
+
+    fn red_background() -> AnimationBuilder<'static> {
+        AnimationBuilder::new()
+            .keyframe(0.0, |keyframe| keyframe.background_color(Color::rgb(255, 0, 0)))
+            .keyframe(1.0, |keyframe| keyframe.background_color(Color::rgb(255, 0, 0)))
+    }
+
+    #[test]
+    fn an_animated_background_on_a_span_rebuilds_the_rich_paragraph() {
+        let mut cx = Context::default();
+        let span = std::cell::Cell::new(Entity::null());
+        let rich = Label::rich(&mut cx, "lead", |cx| {
+            span.set(TextSpan::new(cx, "span", |_| {}).entity());
+        })
+        .entity();
+        let red = cx.add_animation(red_background());
+        let mut backend = BackendContext::new(cx);
+        style_system(&mut backend.0);
+        animation_system(&mut backend.0);
+        text_system(&mut backend.0);
+        assert!(!paragraph_paints_red(&mut backend.0, rich));
+
+        backend.0.style.enqueue_animation(span.get(), red, Duration::from_secs(60), Duration::ZERO);
+        // The frame order of the application loop: style, animations, then layout, which builds text.
+        style_system(&mut backend.0);
+        animation_system(&mut backend.0);
+        text_system(&mut backend.0);
+        assert!(paragraph_paints_red(&mut backend.0, rich));
+    }
+
+    #[test]
+    fn an_animated_background_outside_a_span_queues_no_paragraph() {
+        let mut cx = Context::default();
+        let label = std::cell::Cell::new(Entity::null());
+        let container = VStack::new(&mut cx, |cx| {
+            label.set(Label::new(cx, "label").entity());
+        })
+        .entity();
+        let red = cx.add_animation(red_background());
+        let mut backend = BackendContext::new(cx);
+        style_system(&mut backend.0);
+        animation_system(&mut backend.0);
+        text_system(&mut backend.0);
+
+        for entity in [container, label.get()] {
+            backend.0.style.enqueue_animation(entity, red, Duration::from_secs(60), Duration::ZERO);
+        }
+        style_system(&mut backend.0);
+        animation_system(&mut backend.0);
+        // `text_system` runs the walk itself; this one only exposes the set before it is consumed.
+        text_invalidation_system(&mut backend.0);
+        assert!(backend.0.style.text_construction.is_empty());
+    }
+
+    /// Where the first line of the paragraph of `entity` starts, laid out 400 pixels wide.
+    fn first_line_left(cx: &mut Context, entity: Entity) -> f64 {
+        let paragraph =
+            cx.text_context.text_paragraphs.get_mut(entity).expect("paragraph is built");
+        paragraph.layout(400.0);
+        paragraph.get_line_metrics()[0].left
+    }
+
+    #[test]
+    fn a_stylesheet_alignment_change_reflows_the_label() {
+        let mut cx = Context::default();
+        cx.add_stylesheet(".end { alignment: right; }").unwrap();
+        let label = Label::new(&mut cx, "label").entity();
+        let mut backend = BackendContext::new(cx);
+        style_system(&mut backend.0);
+        text_system(&mut backend.0);
+
+        for end in [true, false] {
+            backend.0.style.set_class(&backend.0.tree, label, "end", end);
+            style_system(&mut backend.0);
+            text_system(&mut backend.0);
+            let left = first_line_left(&mut backend.0, label);
+            assert_eq!(left > 0.0, end, "line starts at {left} with right alignment set to {end}");
+        }
+    }
+
+    #[test]
+    fn a_bound_alignment_change_reflows_the_label() {
+        let mut cx = Context::default();
+        let alignment = Signal::new(Alignment::Left);
+        let label = Label::new(&mut cx, "label").alignment(alignment).entity();
+        let mut backend = BackendContext::new(cx);
+        // The first pass links the inline values of the whole tree.
+        binding_system(&mut backend.0);
+        style_system(&mut backend.0);
+        text_system(&mut backend.0);
+
+        for (value, end) in [(Alignment::Right, true), (Alignment::Left, false)] {
+            alignment.set(value);
+            binding_system(&mut backend.0);
+            style_system(&mut backend.0);
+            text_system(&mut backend.0);
+            let left = first_line_left(&mut backend.0, label);
+            assert_eq!(left > 0.0, end, "line starts at {left} with {value:?} alignment");
+        }
+    }
+
+    #[test]
+    fn a_stylesheet_alignment_change_on_a_view_without_text_queues_no_paragraph() {
+        let mut cx = Context::default();
+        cx.add_stylesheet(".end { alignment: right; }").unwrap();
+        let container = VStack::new(&mut cx, |cx| {
+            Label::new(cx, "label");
+        })
+        .entity();
+        let mut backend = BackendContext::new(cx);
+        style_system(&mut backend.0);
+        text_system(&mut backend.0);
+
+        // Alignment isn't inherited, so only the paragraph of the view itself reads it.
+        backend.0.style.set_class(&backend.0.tree, container, "end", true);
+        style_system(&mut backend.0);
+        // `text_system` runs the walk itself; this one only exposes the set before it is consumed.
+        text_invalidation_system(&mut backend.0);
+        assert!(backend.0.style.text_construction.is_empty());
+    }
+
+    #[test]
+    fn a_bound_alignment_change_on_a_view_without_text_queues_no_paragraph() {
+        let mut cx = Context::default();
+        let alignment = Signal::new(Alignment::Left);
+        VStack::new(&mut cx, |cx| {
+            Label::new(cx, "label");
+        })
+        .alignment(alignment);
+        let mut backend = BackendContext::new(cx);
+        // The first pass links the inline values of the whole tree.
+        binding_system(&mut backend.0);
+        style_system(&mut backend.0);
+        text_system(&mut backend.0);
+
+        // Alignment isn't inherited, so only the paragraph of the view itself reads it.
+        alignment.set(Alignment::Right);
+        binding_system(&mut backend.0);
+        style_system(&mut backend.0);
+        // `text_system` runs the walk itself; this one only exposes the set before it is consumed.
+        text_invalidation_system(&mut backend.0);
+        assert!(backend.0.style.text_construction.is_empty());
+    }
+
+    #[test]
+    fn a_bound_direction_change_reflows_the_label_and_the_labels_below_it() {
+        let mut cx = Context::default();
+        let direction = Signal::new(Direction::LeftToRight);
+        let own = Label::new(&mut cx, "label").direction(direction).entity();
+        let child = std::cell::Cell::new(Entity::null());
+        VStack::new(&mut cx, |cx| {
+            child.set(Label::new(cx, "label").entity());
+        })
+        .direction(direction);
+        let mut backend = BackendContext::new(cx);
+        // The first pass links the inline values of the whole tree.
+        binding_system(&mut backend.0);
+        style_system(&mut backend.0);
+        text_system(&mut backend.0);
+
+        for (value, rtl) in [(Direction::RightToLeft, true), (Direction::LeftToRight, false)] {
+            direction.set(value);
+            binding_system(&mut backend.0);
+            style_system(&mut backend.0);
+            text_system(&mut backend.0);
+            for (name, label) in [("own", own), ("child", child.get())] {
+                let left = first_line_left(&mut backend.0, label);
+                assert_eq!(left > 0.0, rtl, "{name} line starts at {left} with {value:?}");
+            }
+        }
+    }
+
     #[test]
     fn animated_span_font_size_reaches_the_enclosing_rich_paragraph() {
         let mut cx = Context::default();
