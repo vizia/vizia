@@ -68,6 +68,29 @@ fn word_selection_range_at(
     Some(range)
 }
 
+fn word_selection_for_drag(
+    text: &str,
+    origin: &Range<usize>,
+    position: usize,
+) -> (usize, usize) {
+    let target = word_range_at(text, position);
+    if position < origin.start
+        && let Some(target) = target.as_ref().filter(|range| {
+            range.start < origin.start && range.start <= position && position < range.end
+        })
+    {
+        return (origin.end, target.start);
+    }
+    if position > origin.end
+        && let Some(target) = target.as_ref().filter(|range| {
+            range.end > origin.end && range.start <= position && position < range.end
+        })
+    {
+        return (origin.start, target.end);
+    }
+    (origin.start, origin.end)
+}
+
 fn selection_contains_position(range: &Range<usize>, position: usize) -> bool {
     !range.is_empty() && range.start <= position && position <= range.end
 }
@@ -219,6 +242,7 @@ pub struct Textbox<R, T> {
     redo_stack: Vec<TextboxHistoryEntry>,
     last_history_edit: Option<(HistoryKind, Instant)>,
     word_selection_active: bool,
+    word_selection_origin: Option<Range<usize>>,
     context_menu_placement: Signal<Placement>,
     context_menu_anchor: Signal<Option<(f32, f32)>>,
     context_menu_focus_on_open: Signal<bool>,
@@ -361,6 +385,7 @@ where
             redo_stack: Vec::new(),
             last_history_edit: None,
             word_selection_active: false,
+            word_selection_origin: None,
             context_menu_placement,
             context_menu_anchor,
             context_menu_focus_on_open,
@@ -1053,23 +1078,26 @@ where
         cx.style.needs_access_update(entity);
     }
 
-    fn select_word(&mut self, cx: &mut EventContext) {
+    fn select_word(&mut self, cx: &mut EventContext) -> Option<Range<usize>> {
         if self.show_placeholder.get() {
-            return;
+            return None;
         }
         let entity = cx.current;
-        let Some(editor) = cx.text_context.plain_editors.get(entity) else { return };
+        let Some(editor) = cx.text_context.plain_editors.get(entity) else { return None };
         let text = editor.text().to_string();
         let position = editor.raw_selection().focus().index();
-        let Some(range) = word_selection_range_at(&text, position, cfg!(target_os = "windows"))
+        let word_range = word_range_at(&text, position)?;
+        let Some(selection_range) =
+            word_selection_range_at(&text, position, cfg!(target_os = "windows"))
         else {
-            return;
+            return None;
         };
         if let Some(mut driver) = cx.text_context.editor_driver(entity) {
-            driver.select_byte_range(range.start, range.end);
+            driver.select_byte_range(selection_range.start, selection_range.end);
         }
         cx.needs_redraw();
         cx.style.needs_access_update(entity);
+        Some(word_range)
     }
 
     fn select_paragraph(&mut self, cx: &mut EventContext) {
@@ -1227,6 +1255,36 @@ where
         } else {
             return;
         }
+
+        cx.needs_redraw();
+        cx.style.needs_access_update(entity);
+    }
+
+    fn drag_word_selection(
+        &mut self,
+        cx: &mut EventContext,
+        x: f32,
+        y: f32,
+        origin: &Range<usize>,
+    ) {
+        let entity = cx.current;
+        let (mut x, mut y) = (x, y);
+
+        if let Some(inv_transform) = cx.transform().invert() {
+            let point = inv_transform.map_point(Point::new(x, y));
+            x = point.x;
+            y = point.y;
+        }
+
+        let transform = *self.transform.borrow();
+        let (local_x, local_y) =
+            self.coordinates_global_to_text(cx, x - transform.0, y - transform.1);
+        let Some(mut driver) = cx.text_context.editor_driver(entity) else { return };
+        let layout = driver.layout().clone();
+        let position = ParleyCursor::from_point(&layout, local_x, local_y).index();
+        let text = driver.editor.raw_text().to_string();
+        let (anchor, focus) = word_selection_for_drag(&text, origin, position);
+        driver.select_byte_range(anchor, focus);
 
         cx.needs_redraw();
         cx.style.needs_access_update(entity);
@@ -2425,6 +2483,7 @@ where
                 };
                 if !selection {
                     self.word_selection_active = false;
+                    self.word_selection_origin = None;
                 }
                 let entity = cx.current;
                 let is_composing = cx
@@ -2586,20 +2645,22 @@ where
             TextEvent::SelectAll => {
                 self.last_history_edit = None;
                 self.word_selection_active = false;
+                self.word_selection_origin = None;
                 self.select_all(cx);
                 self.reset_ime_position(cx);
             }
 
             TextEvent::SelectWord => {
                 self.last_history_edit = None;
-                self.select_word(cx);
-                self.word_selection_active = true;
+                self.word_selection_origin = self.select_word(cx);
+                self.word_selection_active = self.word_selection_origin.is_some();
                 self.reset_ime_position(cx);
             }
 
             TextEvent::SelectParagraph => {
                 self.last_history_edit = None;
                 self.word_selection_active = false;
+                self.word_selection_origin = None;
                 self.select_paragraph(cx);
                 self.reset_ime_position(cx);
             }
@@ -2607,6 +2668,7 @@ where
             TextEvent::Hit(posx, posy, selection) => {
                 self.last_history_edit = None;
                 self.word_selection_active = false;
+                self.word_selection_origin = None;
                 if !self.show_placeholder.get() {
                     self.hit(cx, *posx, *posy, *selection);
                 }
@@ -2615,9 +2677,13 @@ where
 
             TextEvent::Drag(posx, posy) => {
                 self.last_history_edit = None;
-                self.word_selection_active = false;
                 if !self.show_placeholder.get() {
-                    self.drag(cx, *posx, *posy);
+                    if let Some(origin) = self.word_selection_origin.clone() {
+                        self.drag_word_selection(cx, *posx, *posy, &origin);
+                    } else {
+                        self.word_selection_active = false;
+                        self.drag(cx, *posx, *posy);
+                    }
                 }
                 self.reset_ime_position(cx);
             }
@@ -2748,8 +2814,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        selection_contains_position, word_range_at, word_ranges, word_selection_range_at,
-        word_target,
+        selection_contains_position, word_range_at, word_ranges, word_selection_for_drag,
+        word_selection_range_at, word_target,
     };
 
     #[test]
@@ -2777,6 +2843,16 @@ mod tests {
         assert_eq!(word_selection_range_at("word next", 2, true), Some(0..5));
         assert_eq!(word_selection_range_at("word", 2, true), Some(0..4));
         assert_eq!(word_selection_range_at("word next", 2, false), Some(0..4));
+    }
+
+    #[test]
+    fn dragging_from_a_double_click_keeps_word_boundaries_and_drops_trailing_space() {
+        let origin = 0..4;
+        assert_eq!(word_selection_for_drag("word next", &origin, 1), (0, 4));
+        assert_eq!(word_selection_for_drag("word next", &origin, 4), (0, 4));
+        assert_eq!(word_selection_for_drag("word next", &origin, 6), (0, 9));
+        let origin = 5..9;
+        assert_eq!(word_selection_for_drag("prev word", &origin, 2), (9, 0));
     }
 
     #[test]
