@@ -56,6 +56,18 @@ fn word_range_at(text: &str, position: usize) -> Option<Range<usize>> {
         .or_else(|| ranges.into_iter().find(|range| range.start >= position))
 }
 
+fn word_selection_range_at(
+    text: &str,
+    position: usize,
+    include_trailing_space: bool,
+) -> Option<Range<usize>> {
+    let mut range = word_range_at(text, position)?;
+    if include_trailing_space && text[range.end..].starts_with(' ') {
+        range.end += 1;
+    }
+    Some(range)
+}
+
 fn selection_contains_position(range: &Range<usize>, position: usize) -> bool {
     !range.is_empty() && range.start <= position && position <= range.end
 }
@@ -1049,7 +1061,10 @@ where
         let Some(editor) = cx.text_context.plain_editors.get(entity) else { return };
         let text = editor.text().to_string();
         let position = editor.raw_selection().focus().index();
-        let Some(range) = word_range_at(&text, position) else { return };
+        let Some(range) = word_selection_range_at(&text, position, cfg!(target_os = "windows"))
+        else {
+            return;
+        };
         if let Some(mut driver) = cx.text_context.editor_driver(entity) {
             driver.select_byte_range(range.start, range.end);
         }
@@ -2732,7 +2747,10 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{selection_contains_position, word_range_at, word_ranges, word_target};
+    use super::{
+        selection_contains_position, word_range_at, word_ranges, word_selection_range_at,
+        word_target,
+    };
 
     #[test]
     fn dictionary_segmentation_splits_japanese_words() {
@@ -2752,6 +2770,13 @@ mod tests {
     #[test]
     fn single_character_word_selection_uses_the_clicked_caret() {
         assert_eq!(word_range_at("a next", 0), Some(0..1));
+    }
+
+    #[test]
+    fn double_click_selection_can_include_the_following_space() {
+        assert_eq!(word_selection_range_at("word next", 2, true), Some(0..5));
+        assert_eq!(word_selection_range_at("word", 2, true), Some(0..4));
+        assert_eq!(word_selection_range_at("word next", 2, false), Some(0..4));
     }
 
     #[test]
