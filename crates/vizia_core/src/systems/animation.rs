@@ -112,6 +112,8 @@ pub(crate) fn animation_system(cx: &mut Context) -> bool {
     // Background
     redraw_entities.extend(cx.style.background_color.tick(time));
     redraw_entities.extend(cx.style.background_image.tick(time));
+    redraw_entities.extend(cx.style.background_position.tick(time));
+    redraw_entities.extend(cx.style.background_repeat.tick(time));
     redraw_entities.extend(cx.style.background_size.tick(time));
     // Box Shadow
     redraw_entities.extend(cx.style.shadow.tick(time));
@@ -130,8 +132,14 @@ pub(crate) fn animation_system(cx: &mut Context) -> bool {
 
     redraw_entities.extend(cx.style.fill.tick(time));
 
+    // Caret and Selection Color
+    redraw_entities.extend(cx.style.caret_color.tick(time));
+    redraw_entities.extend(cx.style.selection_color.tick(time));
+
     // Font Color
     reflow_entities.extend(cx.style.font_color.tick(time));
+    // Text Decoration Color (built into the paragraph, like the font color)
+    reflow_entities.extend(cx.style.text_decoration_color.tick(time));
     // Font Size
     reflow_entities.extend(cx.style.font_size.tick(time));
     // Letter Spacing
@@ -229,4 +237,195 @@ pub(crate) fn animation_system(cx: &mut Context) -> bool {
         | !reflow_entities.is_empty()
         | !retransform_entities.is_empty()
         | !reclip_entities.is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::animation_system;
+    use crate::prelude::*;
+    use crate::systems::{style_system, text_invalidation_system};
+    use std::time::Duration;
+
+    const DURATION: Duration = Duration::from_millis(1);
+    const FROM: Color = Color::rgb(255, 0, 0);
+    const TO: Color = Color::rgb(0, 0, 255);
+
+    /// Builds an element and returns the `anim` keyframes the stylesheet defines.
+    fn setup(stylesheet: &'static str) -> (Context, Entity, Animation) {
+        let mut cx = Context::default();
+        cx.windows.entry(Entity::root()).or_default();
+        cx.add_stylesheet(stylesheet).unwrap();
+        let entity = Element::new(&mut cx).entity();
+        let animation = *cx.style.get_animation("anim").expect("the keyframes are parsed");
+        (cx, entity, animation)
+    }
+
+    /// Starts the animation, waits out its duration and runs the first frame that ticks it, which
+    /// is always past its end. Returns what that frame's animation system returned.
+    fn play_to_end(cx: &mut Context, entity: Entity, animation: Animation) -> bool {
+        cx.style.enqueue_animation(entity, animation, DURATION, Duration::ZERO);
+        cx.style.play_pending_animations();
+        std::thread::sleep(DURATION);
+        cx.windows.get_mut(&Entity::root()).unwrap().redraw_list.clear();
+        cx.style.text_construction.clear();
+        animation_system(cx)
+    }
+
+    fn redrawn(cx: &Context, entity: Entity) -> bool {
+        cx.windows[&Entity::root()].redraw_list.contains(&entity)
+    }
+
+    const CARET: &str =
+        "@keyframes anim { from { caret-color: #ff0000; } to { caret-color: #0000ff; } }";
+
+    const SELECTION: &str =
+        "@keyframes anim { from { selection-color: #ff0000; } to { selection-color: #0000ff; } }";
+
+    const DECORATION: &str = "@keyframes anim {
+        from { text-decoration-color: #ff0000; } to { text-decoration-color: #0000ff; } }";
+
+    const POSITION: &str = "@keyframes anim {
+        from { background-position: 0px 0px; } to { background-position: 20px 30px; } }
+        .end { background-position: 20px 30px; }";
+
+    const REPEAT: &str = "@keyframes anim {
+        from { background-repeat: repeat; } to { background-repeat: no-repeat; } }";
+
+    #[test]
+    fn caret_color_animation_reaches_its_end_value_and_redraws() {
+        let (mut cx, entity, animation) = setup(CARET);
+        let animated = play_to_end(&mut cx, entity, animation);
+        assert_eq!(cx.style.caret_color.get(entity), Some(&TO));
+        assert!(redrawn(&cx, entity));
+        assert!(animated, "the frame reports the animation");
+    }
+
+    #[test]
+    fn caret_color_animation_is_removed_once_finished() {
+        let (mut cx, entity, animation) = setup(CARET);
+        play_to_end(&mut cx, entity, animation);
+        assert!(cx.style.is_animating(entity, animation));
+        animation_system(&mut cx);
+        assert!(!cx.style.is_animating(entity, animation));
+        assert_eq!(cx.style.caret_color.get(entity), None);
+    }
+
+    #[test]
+    fn selection_color_animation_reaches_its_end_value_and_redraws() {
+        let (mut cx, entity, animation) = setup(SELECTION);
+        let animated = play_to_end(&mut cx, entity, animation);
+        assert_eq!(cx.style.selection_color.get(entity), Some(&TO));
+        assert!(redrawn(&cx, entity));
+        assert!(animated, "the frame reports the animation");
+    }
+
+    #[test]
+    fn selection_color_animation_is_removed_once_finished() {
+        let (mut cx, entity, animation) = setup(SELECTION);
+        play_to_end(&mut cx, entity, animation);
+        assert!(cx.style.is_animating(entity, animation));
+        animation_system(&mut cx);
+        assert!(!cx.style.is_animating(entity, animation));
+        assert_eq!(cx.style.selection_color.get(entity), None);
+    }
+
+    #[test]
+    fn text_decoration_color_animation_reaches_its_end_value_and_rebuilds_text() {
+        let (mut cx, entity, animation) = setup(DECORATION);
+        let animated = play_to_end(&mut cx, entity, animation);
+        assert_eq!(cx.style.text_decoration_color.get(entity), Some(&TO));
+        // The decoration color is baked into the paragraph, so the text has to be rebuilt.
+        assert!(cx.style.text_construction.contains(&entity));
+        assert!(animated, "the frame reports the animation");
+    }
+
+    #[test]
+    fn text_decoration_color_animation_is_removed_once_finished() {
+        let (mut cx, entity, animation) = setup(DECORATION);
+        play_to_end(&mut cx, entity, animation);
+        assert!(cx.style.is_animating(entity, animation));
+        animation_system(&mut cx);
+        assert!(!cx.style.is_animating(entity, animation));
+        assert_eq!(cx.style.text_decoration_color.get(entity), None);
+    }
+
+    #[test]
+    fn text_decoration_color_animation_on_a_span_rebuilds_the_enclosing_paragraph() {
+        let (mut cx, _, animation) = setup(DECORATION);
+        let span = std::cell::Cell::new(Entity::null());
+        let rich = Label::rich(&mut cx, "lead", |cx| {
+            span.set(TextSpan::new(cx, "span", |_| {}).entity());
+        })
+        .entity();
+        play_to_end(&mut cx, span.get(), animation);
+        text_invalidation_system(&mut cx);
+        assert!(cx.style.text_construction.contains(&rich));
+    }
+
+    #[test]
+    fn background_position_animation_reaches_its_end_value_and_redraws() {
+        let (mut cx, entity, animation) = setup(POSITION);
+        let end = Element::new(&mut cx).class("end").entity();
+        style_system(&mut cx);
+        let expected = cx.style.background_position.get(end).cloned();
+        assert!(expected.is_some());
+        let animated = play_to_end(&mut cx, entity, animation);
+        assert_eq!(cx.style.background_position.get(entity).cloned(), expected);
+        assert!(redrawn(&cx, entity));
+        assert!(animated, "the frame reports the animation");
+    }
+
+    #[test]
+    fn background_position_animation_is_removed_once_finished() {
+        let (mut cx, entity, animation) = setup(POSITION);
+        play_to_end(&mut cx, entity, animation);
+        assert!(cx.style.is_animating(entity, animation));
+        animation_system(&mut cx);
+        assert!(!cx.style.is_animating(entity, animation));
+        assert_eq!(cx.style.background_position.get(entity), None);
+    }
+
+    #[test]
+    fn background_repeat_animation_reaches_its_end_value_and_redraws() {
+        let (mut cx, entity, animation) = setup(REPEAT);
+        let animated = play_to_end(&mut cx, entity, animation);
+        assert_eq!(cx.style.background_repeat.get(entity), Some(&vec![BackgroundRepeat::NoRepeat]));
+        assert!(redrawn(&cx, entity));
+        assert!(animated, "the frame reports the animation");
+    }
+
+    #[test]
+    fn background_repeat_animation_is_removed_once_finished() {
+        let (mut cx, entity, animation) = setup(REPEAT);
+        play_to_end(&mut cx, entity, animation);
+        assert!(cx.style.is_animating(entity, animation));
+        animation_system(&mut cx);
+        assert!(!cx.style.is_animating(entity, animation));
+        assert_eq!(cx.style.background_repeat.get(entity), None);
+    }
+
+    #[test]
+    fn caret_color_transition_reaches_the_new_rule_value() {
+        let mut cx = Context::default();
+        cx.windows.entry(Entity::root()).or_default();
+        cx.add_stylesheet(
+            ".field { caret-color: #ff0000; }
+             .field.active { caret-color: #0000ff; transition: caret-color 1ms; }",
+        )
+        .unwrap();
+        let entity = Element::new(&mut cx).class("field").entity();
+        style_system(&mut cx);
+        assert_eq!(cx.style.caret_color.get(entity), Some(&FROM));
+
+        cx.style.set_class(&cx.tree, entity, "active", true);
+        style_system(&mut cx);
+        // The transition starts from the old value.
+        assert_eq!(cx.style.caret_color.get(entity), Some(&FROM));
+        std::thread::sleep(DURATION);
+        animation_system(&mut cx);
+        assert_eq!(cx.style.caret_color.get(entity), Some(&TO));
+        // Once the transition is cleared the rule's own value stays.
+        animation_system(&mut cx);
+        assert_eq!(cx.style.caret_color.get(entity), Some(&TO));
+    }
 }
