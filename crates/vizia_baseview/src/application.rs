@@ -205,7 +205,6 @@ pub(crate) struct ApplicationRunner {
     pub surface: skia_safe::Surface,
     pub dirty_surface: skia_safe::Surface,
     window_description: WindowDescription,
-    is_initialized: bool,
     /// `true` when the underlying baseview window was opened via
     /// [`Application::open_parented`] (i.e. the vizia application is embedded
     /// inside a host such as a DAW). Gates lifecycle decisions that
@@ -242,21 +241,21 @@ impl ApplicationRunner {
             surface,
             dirty_surface,
             window_description,
-            is_initialized: false,
             is_parented,
         }
     }
 
     /// Apply a new user scale factor: resize the embedded window,
-    /// update vizia's tracked DPI factor + root viewport bounds, and
-    /// recreate the Skia render surfaces at the new physical size.
+    /// then update vizia's tracked DPI factor + root viewport bounds and
+    /// recreate the Skia render surfaces at the window's current size.
     ///
-    /// Driven by `WindowEvent::SetUserScale(f64)`. baseview does not
-    /// emit a `Resized` event in response to a self-driven
-    /// `Window::resize` (the only Resized trigger on macOS is
-    /// `viewDidChangeBackingProperties`, which fires on backing-scale
-    /// changes only) so this function performs every step the
-    /// `Resized` handler does, plus the `Window::resize` call.
+    /// Driven by `WindowEvent::SetUserScale(f64)`. baseview does send a
+    /// `Resized` for this resize, but on macOS and Windows it arrives from
+    /// inside `resize()` while `draw()` still holds the application borrow,
+    /// so `ViziaWindow::resized` drops it. This runs the same handler with
+    /// the window's new size instead. On X11 the resize is asynchronous, so
+    /// the size here is still the old one: the new scale is laid out in the
+    /// old size until the `Resized` from the next loop applies the new one.
     fn apply_user_scale(&mut self, new_user_scale: f64) {
         self.window_description.user_scale_factor = new_user_scale;
 
@@ -272,41 +271,9 @@ impl ApplicationRunner {
             .resize(baseview::dpi::LogicalSize::new(scaled_logical_w, scaled_logical_h))
             .expect("Failed to resize window");
 
-        let new_dpi_factor = self.window_scale_factor * new_user_scale;
-        self.cx.set_scale_factor(new_dpi_factor);
-
-        let new_physical_w = (scaled_logical_w * self.window_scale_factor) as f32;
-        let new_physical_h = (scaled_logical_h * self.window_scale_factor) as f32;
-        self.cx.set_window_size(Entity::root(), new_physical_w, new_physical_h);
-
-        if new_physical_w > 0.0 && new_physical_h > 0.0 {
-            let fb_info = {
-                let mut fboid: GLint = 0;
-                unsafe { gl::GetIntegerv(gl::FRAMEBUFFER_BINDING, &mut fboid) };
-
-                FramebufferInfo {
-                    fboid: fboid.try_into().unwrap(),
-                    format: skia_safe::gpu::gl::Format::RGBA8.into(),
-                    ..Default::default()
-                }
-            };
-
-            self.surface = create_surface(
-                (new_physical_w as i32, new_physical_h as i32),
-                fb_info,
-                &mut self.gr_context,
-            );
-
-            self.dirty_surface = self
-                .surface
-                .new_surface_with_dimensions((
-                    new_physical_w.max(1.0) as i32,
-                    new_physical_h.max(1.0) as i32,
-                ))
-                .unwrap();
-        }
-
-        self.cx.needs_refresh(Entity::root());
+        // Use the window's own size rather than working it out here, since
+        // the platform may round or clamp the size.
+        self.handle_resized(self.window_context.size());
     }
 
     /// Handle all reactivity within a frame. The window instance is used to resize the window when
@@ -354,27 +321,6 @@ impl ApplicationRunner {
 
         if let Some(new_user_scale) = pending_user_scale {
             self.apply_user_scale(new_user_scale);
-        }
-
-        // We need to resize the window to make sure that the new size is applied. This is a workaround
-        // for the fact that baseview does not resize the window when the scale factor changes.
-        if !self.is_initialized {
-            // Resizing the window doesn't apply unless the size has actually changed.
-            // So we resize the window slightly larger and then back again to force a resize event.
-            self.window_context
-                .resize(baseview::dpi::LogicalSize::new(
-                    self.window_description.inner_size.width as f64 + 1.0,
-                    self.window_description.inner_size.height as f64 + 1.0,
-                ))
-                .expect("Failed to resize window");
-
-            self.window_context
-                .resize(baseview::dpi::LogicalSize::new(
-                    self.window_description.inner_size.width as f64,
-                    self.window_description.inner_size.height as f64,
-                ))
-                .expect("Failed to resize window");
-            self.is_initialized = true;
         }
 
         // if *cx.window_size() != self.current_window_size
