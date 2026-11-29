@@ -95,6 +95,18 @@ fn selection_contains_position(range: &Range<usize>, position: usize) -> bool {
     !range.is_empty() && range.start <= position && position <= range.end
 }
 
+fn mask_text(text: &str, mask: char) -> String {
+    let mut masked = String::with_capacity(text.len());
+    for grapheme in text.graphemes(true) {
+        if grapheme == "\n" {
+            masked.push('\n');
+        } else {
+            masked.push(mask);
+        }
+    }
+    masked
+}
+
 // Keyboard-opened menus focus their items, so the textbox must be refocused before acting.
 fn menu_action(cx: &mut EventContext, textbox: Entity, action: TextEvent) {
     cx.with_current(textbox, |cx| cx.focus_with_visibility(true));
@@ -495,16 +507,7 @@ where
             return s.to_string();
         };
 
-        let mut masked = String::with_capacity(s.len());
-        for grapheme in s.graphemes(true) {
-            if grapheme == "\n" {
-                masked.push('\n');
-            } else {
-                masked.push(mask);
-            }
-        }
-
-        masked
+        mask_text(s, mask)
     }
 
     fn sync_display_text(&self, cx: &mut EventContext) {
@@ -1775,6 +1778,17 @@ where
 
         let node_id = node.node_id();
         let entity = cx.current;
+        if self.mask_char.get().is_some() && !self.mask_visible {
+            if self.kind == TextboxKind::SingleLine {
+                node.set_role(Role::PasswordInput);
+            }
+            let value = if self.show_placeholder.get() {
+                String::new()
+            } else {
+                self.mask_str(&self.real_text)
+            };
+            node.set_value(value);
+        }
         let read_only = cx
             .style
             .pseudo_classes
@@ -2822,8 +2836,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        selection_contains_position, word_range_at, word_ranges, word_selection_for_drag,
-        word_selection_range_at, word_target,
+        mask_text, selection_contains_position, word_range_at, word_ranges,
+        word_selection_for_drag, word_selection_range_at, word_target,
     };
 
     #[test]
@@ -2861,6 +2875,11 @@ mod tests {
         assert_eq!(word_selection_for_drag("word next", &origin, 6), (0, 9));
         let origin = 5..9;
         assert_eq!(word_selection_for_drag("prev word", &origin, 2), (9, 0));
+    }
+
+    #[test]
+    fn password_accessibility_value_is_masked_by_grapheme_and_preserves_newlines() {
+        assert_eq!(mask_text("p👨‍👩‍👧‍👦\nword", '*'), "**\n****");
     }
 
     #[test]
