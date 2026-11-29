@@ -69,11 +69,7 @@ fn word_selection_range_at(
     Some(range)
 }
 
-fn word_selection_for_drag(
-    text: &str,
-    origin: &Range<usize>,
-    position: usize,
-) -> (usize, usize) {
+fn word_selection_for_drag(text: &str, origin: &Range<usize>, position: usize) -> (usize, usize) {
     let target = word_range_at(text, position);
     if position < origin.start
         && let Some(target) = target.as_ref().filter(|range| {
@@ -161,12 +157,7 @@ fn accessibility_text_position(
             };
         }
     }
-    Some(
-        line.start
-            + graphemes
-                .next()
-                .map_or(line_text.len(), |(byte_index, _)| byte_index),
-    )
+    Some(line.start + graphemes.next().map_or(line_text.len(), |(byte_index, _)| byte_index))
 }
 
 fn map_accessibility_bounds(transform: &Matrix, bounds: BoundingBox) -> BoundingBox {
@@ -1923,13 +1914,9 @@ where
             };
             node.set_value(value);
         }
-        let read_only = cx
-            .style
-            .pseudo_classes
-            .get(entity)
-            .is_some_and(|pseudo_classes| {
-                pseudo_classes.contains(crate::style::PseudoClassFlags::READ_ONLY)
-            });
+        let read_only = cx.style.pseudo_classes.get(entity).is_some_and(|pseudo_classes| {
+            pseudo_classes.contains(crate::style::PseudoClassFlags::READ_ONLY)
+        });
         node.set_read_only(read_only);
 
         let Some(editor) = cx.text_context.plain_editors.get(entity) else { return };
@@ -2581,7 +2568,8 @@ where
                 else {
                     return;
                 };
-                let Some(focus) = accessibility_text_position(&text, selection.focus, &lines) else {
+                let Some(focus) = accessibility_text_position(&text, selection.focus, &lines)
+                else {
                     return;
                 };
                 cx.focus_with_visibility(true);
@@ -3051,12 +3039,12 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        accessible_text_line, accessibility_line_bounds, accessibility_text_position, mask_text,
-        map_accessibility_bounds, selection_contains_position, word_range_at, word_ranges,
-        word_selection_for_drag, word_selection_range_at, word_target,
+        accessibility_line_bounds, accessibility_text_position, accessible_text_line,
+        map_accessibility_bounds, mask_text, selection_contains_position, word_range_at,
+        word_ranges, word_selection_for_drag, word_selection_range_at, word_target,
     };
-    use accesskit::{NodeId, TextPosition};
     use crate::prelude::BoundingBox;
+    use accesskit::{NodeId, TextPosition};
     use skia_safe::{Matrix, Point};
 
     #[test]
