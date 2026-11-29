@@ -146,12 +146,21 @@ fn fluent_datetime<'a>(positional: &[FluentValue<'a>], named: &FluentArgs) -> Fl
     };
 
     let millis = match first {
-        FluentValue::Number(num) => num.value as i64,
-        FluentValue::String(value) => value.parse::<i64>().unwrap_or_default(),
+        FluentValue::Number(num) => num.value,
+        FluentValue::String(value) => match value.parse::<f64>() {
+            Ok(millis) => millis,
+            Err(_) => return FluentValue::Error,
+        },
         _ => return FluentValue::Error,
     };
 
-    let Ok(timestamp) = Timestamp::from_millisecond(millis) else {
+    // NaN would cast to 0 and render the epoch; infinities saturate and are rejected below anyway.
+    if !millis.is_finite() {
+        return FluentValue::Error;
+    }
+
+    // Round toward negative infinity, like `timestamp_millis` in `localization`.
+    let Ok(timestamp) = Timestamp::from_millisecond(millis.floor() as i64) else {
         return FluentValue::Error;
     };
 
@@ -854,9 +863,14 @@ mod tests {
             string_value("2023-11-14 22:13:20")
         );
         assert_eq!(
-            fluent_datetime(&[string_value("not a number")], &args),
-            string_value("1970-01-01 00:00:00")
+            fluent_datetime(&[string_value("1.7e12")], &args),
+            string_value("2023-11-14 22:13:20")
         );
+        assert!(matches!(
+            fluent_datetime(&[string_value("not a number")], &args),
+            FluentValue::Error
+        ));
+        assert!(matches!(fluent_datetime(&[string_value("")], &args), FluentValue::Error));
         assert!(matches!(fluent_datetime(&[FluentValue::None], &args), FluentValue::Error));
         assert!(matches!(fluent_datetime(&[], &args), FluentValue::Error));
     }
@@ -883,6 +897,77 @@ mod tests {
         assert!(matches!(format_datetime(max + 1, &[]), FluentValue::Error));
         assert_eq!(format_datetime(min, &[]), string_value("-9999-01-02 01:59:59"));
         assert!(matches!(format_datetime(min - 1, &[]), FluentValue::Error));
+    }
+
+    #[test]
+    fn datetime_accepts_fractional_milliseconds() {
+        let args = FluentArgs::new();
+        assert_eq!(
+            fluent_datetime(&[FluentValue::from(1_700_000_000_000.5)], &args),
+            string_value("2023-11-14 22:13:20")
+        );
+        assert_eq!(
+            fluent_datetime(&[string_value("1700000000000.5")], &args),
+            string_value("2023-11-14 22:13:20")
+        );
+    }
+
+    #[test]
+    fn datetime_rounds_negative_fractional_milliseconds_toward_negative_infinity() {
+        let args = FluentArgs::new();
+        assert_eq!(
+            fluent_datetime(&[FluentValue::from(-0.5)], &args),
+            string_value("1969-12-31 23:59:59")
+        );
+        assert_eq!(
+            fluent_datetime(&[FluentValue::from(-1_000.5)], &args),
+            string_value("1969-12-31 23:59:58")
+        );
+        assert_eq!(
+            fluent_datetime(&[string_value("-0.5")], &args),
+            string_value("1969-12-31 23:59:59")
+        );
+    }
+
+    #[test]
+    fn datetime_range_edges_apply_to_fractional_milliseconds() {
+        let args = FluentArgs::new();
+        let max = Timestamp::MAX.as_millisecond() as f64;
+        let min = Timestamp::MIN.as_millisecond() as f64;
+
+        assert_eq!(
+            fluent_datetime(&[FluentValue::from(max + 0.5)], &args),
+            string_value("9999-12-30 22:00:00")
+        );
+        assert!(matches!(
+            fluent_datetime(&[FluentValue::from(min - 0.5)], &args),
+            FluentValue::Error
+        ));
+    }
+
+    #[test]
+    fn datetime_rejects_nan() {
+        let args = FluentArgs::new();
+        assert!(matches!(
+            fluent_datetime(&[FluentValue::from(f64::NAN)], &args),
+            FluentValue::Error
+        ));
+        assert!(matches!(fluent_datetime(&[string_value("NaN")], &args), FluentValue::Error));
+    }
+
+    #[test]
+    fn datetime_rejects_infinity() {
+        let args = FluentArgs::new();
+        assert!(matches!(
+            fluent_datetime(&[FluentValue::from(f64::INFINITY)], &args),
+            FluentValue::Error
+        ));
+        assert!(matches!(
+            fluent_datetime(&[FluentValue::from(f64::NEG_INFINITY)], &args),
+            FluentValue::Error
+        ));
+        assert!(matches!(fluent_datetime(&[string_value("inf")], &args), FluentValue::Error));
+        assert!(matches!(fluent_datetime(&[string_value("-inf")], &args), FluentValue::Error));
     }
 
     #[test]
