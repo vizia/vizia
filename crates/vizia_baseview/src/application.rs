@@ -290,8 +290,6 @@ impl ApplicationRunner {
         // can't be resized outside its min and max size, so the size is
         // clamped the same way here and the surfaces match the window.
         let scaled_logical = user_scaled_size(&self.window_description, self.is_parented);
-        let scaled_logical_w = scaled_logical.width;
-        let scaled_logical_h = scaled_logical.height;
         self.window_context.resize(scaled_logical).expect("Failed to resize window");
 
         // Use the window's own size rather than working it out here, since
