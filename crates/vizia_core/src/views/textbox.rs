@@ -19,7 +19,7 @@ use parley::editing::Cursor as ParleyCursor;
 use parley::editing::Generation;
 use parley::editing::PlainEditor;
 use parley::editing::Selection as ParleySelection;
-use skia_safe::{ClipOp, Paint, PaintStyle, Point, Rect};
+use skia_safe::{ClipOp, Matrix, Paint, PaintStyle, Point, Rect};
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -167,6 +167,73 @@ fn accessibility_text_position(
                 .next()
                 .map_or(line_text.len(), |(byte_index, _)| byte_index),
     )
+}
+
+fn map_accessibility_bounds(transform: &Matrix, bounds: BoundingBox) -> BoundingBox {
+    transform.map_rect(Rect::from(bounds)).0.into()
+}
+
+fn accessibility_line_bounds(
+    transform: &Matrix,
+    line_bounds: BoundingBox,
+    origin: (f32, f32),
+    text_offset: (f32, f32),
+) -> BoundingBox {
+    let bounds = BoundingBox {
+        x: line_bounds.x + origin.0 + text_offset.0,
+        y: line_bounds.y + origin.1 + text_offset.1,
+        w: line_bounds.w,
+        h: line_bounds.h,
+    };
+    map_accessibility_bounds(transform, bounds)
+}
+
+fn accessibility_text_origin(
+    style: &crate::style::Style,
+    entity: Entity,
+    bounds: BoundingBox,
+    text_height: f32,
+    direction: TextDirection,
+) -> (f32, f32) {
+    let scale = style.scale_factor();
+    let logical_width = bounds.w / scale;
+    let logical_height = bounds.h / scale;
+    let mut padding_left = style
+        .padding_left
+        .get_resolved(entity, &style.custom_units_props)
+        .unwrap_or_default()
+        .to_px(logical_width, 0.0)
+        * scale;
+    let mut padding_right = style
+        .padding_right
+        .get_resolved(entity, &style.custom_units_props)
+        .unwrap_or_default()
+        .to_px(logical_width, 0.0)
+        * scale;
+    let padding_top = style
+        .padding_top
+        .get_resolved(entity, &style.custom_units_props)
+        .unwrap_or_default()
+        .to_px(logical_height, 0.0)
+        * scale;
+    let padding_bottom = style
+        .padding_bottom
+        .get_resolved(entity, &style.custom_units_props)
+        .unwrap_or_default()
+        .to_px(logical_height, 0.0)
+        * scale;
+    if direction == TextDirection::RightToLeft {
+        std::mem::swap(&mut padding_left, &mut padding_right);
+    }
+
+    let mut vertical_align = match style.alignment.get(entity).copied().unwrap_or_default() {
+        Alignment::TopLeft | Alignment::TopCenter | Alignment::TopRight => 0.0,
+        Alignment::Left | Alignment::Center | Alignment::Right => 0.5,
+        Alignment::BottomLeft | Alignment::BottomCenter | Alignment::BottomRight => 1.0,
+    };
+    vertical_align *= bounds.h - padding_top - padding_bottom - text_height;
+
+    (bounds.x + padding_left, bounds.y + padding_top + vertical_align)
 }
 
 // Keyboard-opened menus focus their items, so the textbox must be refocused before acting.
@@ -1842,6 +1909,9 @@ where
 
         let node_id = node.node_id();
         let entity = cx.current;
+        let view_bounds = cx.bounds();
+        let view_transform = cx.cache.absolute_transform(cx.tree, entity);
+        node.set_bounds(map_accessibility_bounds(&view_transform, view_bounds));
         if self.mask_char.get().is_some() && !self.mask_visible {
             if self.kind == TextboxKind::SingleLine {
                 node.set_role(Role::PasswordInput);
@@ -1895,6 +1965,14 @@ where
                 return;
             };
             let parley_layout = &shaped.pre_shaped.parley_layout;
+            let text_origin = accessibility_text_origin(
+                cx.style,
+                entity,
+                view_bounds,
+                shaped.height(),
+                text_direction,
+            );
+            let text_offset = *self.transform.borrow();
 
             for (line_number, parley_line) in parley_layout.lines().enumerate() {
                 let line_range = parley_line.text_range();
@@ -1915,12 +1993,18 @@ where
                 let mut line_node = AccessNode::new_from_parent(node_id, line_number);
                 line_node.set_role(Role::TextRun);
                 line_node.set_text_direction(text_direction);
-                line_node.set_bounds(BoundingBox {
+                let line_bounds = BoundingBox {
                     x: line_metrics.offset,
                     y: line_metrics.baseline - line_metrics.ascent,
                     w: line_metrics.advance,
                     h: line_metrics.line_height,
-                });
+                };
+                line_node.set_bounds(accessibility_line_bounds(
+                    &view_transform,
+                    line_bounds,
+                    text_origin,
+                    text_offset,
+                ));
 
                 if line_start > glyph_end {
                     continue;
@@ -2967,11 +3051,13 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        accessible_text_line, accessibility_text_position, mask_text, selection_contains_position,
-        word_range_at, word_ranges,
+        accessible_text_line, accessibility_line_bounds, accessibility_text_position, mask_text,
+        map_accessibility_bounds, selection_contains_position, word_range_at, word_ranges,
         word_selection_for_drag, word_selection_range_at, word_target,
     };
     use accesskit::{NodeId, TextPosition};
+    use crate::prelude::BoundingBox;
+    use skia_safe::{Matrix, Point};
 
     #[test]
     fn dictionary_segmentation_splits_japanese_words() {
@@ -3052,6 +3138,23 @@ mod tests {
                 &lines,
             ),
             Some(5)
+        );
+    }
+
+    #[test]
+    fn accessibility_bounds_include_scroll_origin_and_parent_transform() {
+        let transform = Matrix::translate(Point::new(10.0, 20.0));
+        let line = BoundingBox::from_min_max(0.0, 0.0, 30.0, 10.0);
+        assert_eq!(
+            accessibility_line_bounds(&transform, line, (100.0, 200.0), (-5.0, -7.0)),
+            BoundingBox::from_min_max(105.0, 213.0, 135.0, 223.0)
+        );
+        assert_eq!(
+            map_accessibility_bounds(
+                &transform,
+                BoundingBox::from_min_max(100.0, 200.0, 150.0, 240.0)
+            ),
+            BoundingBox::from_min_max(110.0, 220.0, 160.0, 260.0)
         );
     }
 
