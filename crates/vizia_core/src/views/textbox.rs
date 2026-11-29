@@ -1775,6 +1775,14 @@ where
 
         let node_id = node.node_id();
         let entity = cx.current;
+        let read_only = cx
+            .style
+            .pseudo_classes
+            .get(entity)
+            .is_some_and(|pseudo_classes| {
+                pseudo_classes.contains(crate::style::PseudoClassFlags::READ_ONLY)
+            });
+        node.set_read_only(read_only);
 
         let Some(editor) = cx.text_context.plain_editors.get(entity) else { return };
         let (selection_anchor, selection_active) = {

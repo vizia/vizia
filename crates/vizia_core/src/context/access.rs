@@ -59,6 +59,15 @@ impl AccessNode {
         self.node_builder.set_role(role);
     }
 
+    /// Sets whether this node permits focus and selection but not editing.
+    pub fn set_read_only(&mut self, read_only: bool) {
+        if read_only {
+            self.node_builder.set_read_only();
+        } else {
+            self.node_builder.clear_read_only();
+        }
+    }
+
     /// Sets the direction of any text within the node.
     pub fn set_text_direction(&mut self, text_direction: TextDirection) {
         self.node_builder.set_text_direction(text_direction);
@@ -132,5 +141,20 @@ impl AccessNode {
     /// Sets the maximum for a numerical node.
     pub fn set_max_numeric_value(&mut self, value: f64) {
         self.node_builder.set_max_numeric_value(value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AccessNode;
+    use accesskit::NodeId;
+
+    #[test]
+    fn access_node_exposes_read_only_state() {
+        let mut node = AccessNode::new_from_parent(NodeId(1), 0);
+        node.set_read_only(true);
+        assert!(node.node_builder.is_read_only());
+        node.set_read_only(false);
+        assert!(!node.node_builder.is_read_only());
     }
 }
