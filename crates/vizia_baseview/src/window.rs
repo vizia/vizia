@@ -1,7 +1,7 @@
 use crate::application::ApplicationRunner;
 use crate::window_settings::{FramePolicy, WindowScalePolicy};
 use baseview::dpi::LogicalSize;
-use baseview::gl::GlConfig;
+use baseview::gl::{GlConfig, GlContext};
 use baseview::{
     Event, EventStatus, HandlerError, Window, WindowContext, WindowHandler, WindowSettings,
 };
@@ -10,13 +10,18 @@ use gl_rs as gl;
 use raw_window_handle::HasWindowHandle;
 use skia_safe::gpu::gl::FramebufferInfo;
 use skia_safe::gpu::{
-    self, ContextOptions, SurfaceOrigin, backend_render_targets, ganesh::context_options,
+    self, ContextOptions, DirectContext, SurfaceOrigin, backend_render_targets,
+    ganesh::context_options,
 };
 use skia_safe::{ColorSpace, ColorType, PixelGeometry, Surface, SurfaceProps, SurfacePropsFlags};
 use std::cell::RefCell;
+use std::ffi::c_void;
+use std::io;
 
+use crate::ApplicationError;
 use crate::proxy::ProxyQueue;
 use crate::sync_waker::{SyncWakerGuard, register_window, wake};
+use crate::ui_thread::UiThreadRegistration;
 use vizia_core::backend::*;
 use vizia_core::prelude::*;
 
@@ -27,10 +32,20 @@ pub(crate) struct ViziaWindow {
     on_idle: Option<Box<dyn Fn(&mut Context) + Send>>,
     // Droping this deregister the waker on drop.
     _sync_waker: Option<SyncWakerGuard>,
+    // Last, so the thread stays registered while everything above is dropped.
+    _ui_thread: UiThreadRegistration,
 }
 
 impl ViziaWindow {
+    /// Sets up the window's renderer and builds its views.
+    ///
+    /// If a step fails this returns the error and leaves things as they were before the window
+    /// was created: the GL context isn't left current, the window isn't left registered for
+    /// wakes, and `ui_thread` is released after everything else here has been dropped.
+    #[allow(clippy::too_many_arguments)]
     fn new(
+        // First, so it's dropped last when this returns early.
+        ui_thread: UiThreadRegistration,
         mut cx: BackendContext,
         win_desc: WindowDescription,
         frame_policy: FramePolicy,
@@ -38,15 +53,7 @@ impl ViziaWindow {
         builder: Option<Box<dyn FnOnce(&mut Context) + Send>>,
         on_idle: Option<Box<dyn Fn(&mut Context) + Send>>,
         is_parented: bool,
-    ) -> ViziaWindow {
-        // Reactive runtime setup — mirrors what `vizia_winit::Application::new` does.
-        //
-        // Mark this thread as the UI thread so off-thread `SyncSignal` writes correctly
-        // enqueue effects via `SYNC_RUNTIME` instead of the thread-local `RUNTIME` (which
-        // nobody drains). `on_frame_update` later calls `Runtime::drain_pending_work` to
-        // apply those effects on this thread.
-        Runtime::init_on_ui_thread();
-
+    ) -> Result<ViziaWindow, HandlerError> {
         // The runner owns the queue and drains it in `on_frame_update`.
         // proxies only hold a weak reference, so sending fails once the window is closed.
         let proxy_queue = ProxyQueue::default();
@@ -58,26 +65,17 @@ impl ViziaWindow {
             (frame_policy == FramePolicy::OnDemand).then(|| register_window(window.waker()));
         Runtime::set_sync_effect_waker(wake);
 
-        let context = window.gl_context().expect("Window was created without OpenGL support");
+        let context = window
+            .gl_context()
+            .ok_or_else(|| io::Error::other("Window was created without OpenGL support"))?;
 
-        unsafe { context.make_current() }.expect("Failed to make GL context current");
+        // Everything below that's dropped on an early return is dropped before this, while the
+        // context is still current.
+        let current = CurrentContext::make_current(&context)?;
 
         // Build skia renderer
         gl::load_with(|s| context.get_proc_address_from_str(s));
-        let interface = skia_safe::gpu::gl::Interface::new_load_with(|name| {
-            if name == "eglGetCurrentDisplay" {
-                return std::ptr::null();
-            }
-            context.get_proc_address_from_str(name)
-        })
-        .expect("Could not create interface");
-
-        // https://github.com/rust-skia/rust-skia/issues/476
-        let mut context_options = ContextOptions::new();
-        context_options.skip_gl_error_checks = context_options::Enable::Yes;
-
-        let mut gr_context = skia_safe::gpu::direct_contexts::make_gl(interface, &context_options)
-            .expect("Could not create direct context");
+        let mut gr_context = create_skia_context(|name| context.get_proc_address_from_str(name))?;
         gr_context.set_resource_cache_limit(win_desc.skia_resource_cache_limit);
 
         let fb_info = {
@@ -95,10 +93,12 @@ impl ViziaWindow {
         let initial_width = initial_size.physical.width.max(1) as i32;
         let initial_height = initial_size.physical.height.max(1) as i32;
 
-        let mut surface = create_surface((initial_width, initial_height), fb_info, &mut gr_context);
+        let mut surface = create_surface((initial_width, initial_height), fb_info, &mut gr_context)
+            .ok_or_else(|| io::Error::other("Could not create skia surface"))?;
 
-        let dirty_surface =
-            surface.new_surface_with_dimensions((initial_width, initial_height)).unwrap();
+        let dirty_surface = surface
+            .new_surface_with_dimensions((initial_width, initial_height))
+            .ok_or_else(|| io::Error::other("Could not create skia dirty surface"))?;
 
         // baseview determines the scale factor from the platform. The
         // `WindowScalePolicy::ScaleFactor(scale)`
@@ -141,9 +141,14 @@ impl ViziaWindow {
             is_parented,
             window,
         );
-        unsafe { context.make_not_current() }.expect("Failed to make GL context not current");
+        current.make_not_current()?;
 
-        ViziaWindow { application: RefCell::new(application), on_idle, _sync_waker: guard }
+        Ok(ViziaWindow {
+            application: RefCell::new(application),
+            on_idle,
+            _sync_waker: guard,
+            _ui_thread: ui_thread,
+        })
     }
 
     /// Open a new child window.
@@ -158,7 +163,7 @@ impl ViziaWindow {
         app: F,
         on_idle: Option<Box<dyn Fn(&mut Context) + Send>>,
         ignore_default_theme: bool,
-    ) -> Window
+    ) -> Result<Window, ApplicationError>
     where
         P: HasWindowHandle,
         F: Fn(&mut Context),
@@ -170,7 +175,8 @@ impl ViziaWindow {
         let window = Window::create(
             window_settings,
             move |window: WindowContext| -> Result<ViziaWindow, HandlerError> {
-                Runtime::init_on_ui_thread();
+                // Taken before anything else, so it's held across everything the window builds.
+                let ui_thread = UiThreadRegistration::acquire();
                 let mut cx = Context::new();
 
                 cx.ignore_default_theme = ignore_default_theme;
@@ -178,7 +184,8 @@ impl ViziaWindow {
 
                 let cx = BackendContext::new(cx);
 
-                Ok(ViziaWindow::new(
+                ViziaWindow::new(
+                    ui_thread,
                     cx,
                     win_desc,
                     frame_policy,
@@ -186,13 +193,12 @@ impl ViziaWindow {
                     Some(Box::new(app)),
                     on_idle,
                     true, // is_parented
-                ))
+                )
             },
-        )
-        .expect("Failed to create baseview window");
+        )?;
 
-        window.show().expect("Failed to show baseview window");
-        window
+        window.show()?;
+        Ok(window)
     }
 
     /// Open a new window that blocks the current thread until the window is destroyed.
@@ -205,7 +211,8 @@ impl ViziaWindow {
         app: F,
         on_idle: Option<Box<dyn Fn(&mut Context) + Send>>,
         ignore_default_theme: bool,
-    ) where
+    ) -> Result<(), ApplicationError>
+    where
         F: Fn(&mut Context),
         F: 'static + Send,
     {
@@ -214,7 +221,8 @@ impl ViziaWindow {
         let window = Window::create(
             window_settings,
             move |window: WindowContext| -> Result<ViziaWindow, HandlerError> {
-                Runtime::init_on_ui_thread();
+                // Taken before anything else, so it's held across everything the window builds.
+                let ui_thread = UiThreadRegistration::acquire();
                 let mut cx = Context::new();
 
                 cx.ignore_default_theme = ignore_default_theme;
@@ -222,7 +230,8 @@ impl ViziaWindow {
 
                 let cx = BackendContext::new(cx);
 
-                Ok(ViziaWindow::new(
+                ViziaWindow::new(
+                    ui_thread,
                     cx,
                     win_desc,
                     frame_policy,
@@ -230,12 +239,12 @@ impl ViziaWindow {
                     Some(Box::new(app)),
                     on_idle,
                     false, // is_parented
-                ))
+                )
             },
-        )
-        .expect("Failed to create baseview window");
+        )?;
 
-        window.run_until_closed().expect("baseview event loop failed");
+        window.run_until_closed()?;
+        Ok(())
     }
 }
 
@@ -309,9 +318,35 @@ impl WindowHandler for ViziaWindow {
     }
 }
 
-impl Drop for ViziaWindow {
+/// Makes a GL context current until it's dropped or made not current.
+///
+/// A window that fails to open would otherwise leave its context current on the thread that
+/// opened it, which is the host's thread for a parented window on macOS and Windows.
+struct CurrentContext<'a> {
+    context: Option<&'a GlContext>,
+}
+
+impl<'a> CurrentContext<'a> {
+    fn make_current(context: &'a GlContext) -> Result<Self, HandlerError> {
+        unsafe { context.make_current() }
+            .map_err(|e| io::Error::other(format!("Failed to make GL context current: {e}")))?;
+        Ok(Self { context: Some(context) })
+    }
+
+    fn make_not_current(mut self) -> Result<(), HandlerError> {
+        let Some(context) = self.context.take() else { return Ok(()) };
+        unsafe { context.make_not_current() }
+            .map_err(|e| io::Error::other(format!("Failed to make GL context not current: {e}")))?;
+        Ok(())
+    }
+}
+
+impl Drop for CurrentContext<'_> {
     fn drop(&mut self) {
-        Runtime::deinit_on_ui_thread();
+        if let Some(context) = self.context.take() {
+            // This only runs when opening has already failed, so that error is the one to report.
+            let _ = unsafe { context.make_not_current() };
+        }
     }
 }
 
@@ -402,11 +437,33 @@ impl View for WindowView {
     }
 }
 
+/// Creates Skia's GL interface and direct context for the GL context that's current, loading
+/// GL functions with `load`.
+fn create_skia_context(
+    load: impl Fn(&str) -> *const c_void,
+) -> Result<DirectContext, HandlerError> {
+    let interface = skia_safe::gpu::gl::Interface::new_load_with(|name| {
+        if name == "eglGetCurrentDisplay" {
+            return std::ptr::null();
+        }
+        load(name)
+    })
+    .ok_or_else(|| io::Error::other("Could not create interface"))?;
+
+    // https://github.com/rust-skia/rust-skia/issues/476
+    let mut context_options = ContextOptions::new();
+    context_options.skip_gl_error_checks = context_options::Enable::Yes;
+
+    let gr_context = skia_safe::gpu::direct_contexts::make_gl(interface, &context_options)
+        .ok_or_else(|| io::Error::other("Could not create direct context"))?;
+    Ok(gr_context)
+}
+
 pub fn create_surface(
     size: (i32, i32),
     fb_info: FramebufferInfo,
     gr_context: &mut skia_safe::gpu::DirectContext,
-) -> Surface {
+) -> Option<Surface> {
     let backend_render_target = backend_render_targets::make_gl(size, None, 8, fb_info);
 
     let surface_props = SurfaceProps::new_with_text_properties(
@@ -425,7 +482,6 @@ pub fn create_surface(
         Some(surface_props).as_ref(),
         // None,
     )
-    .expect("Could not create skia surface")
 }
 
 #[cfg(test)]
@@ -503,6 +559,16 @@ mod tests {
         let desc = description().with_max_inner_size(300, 200);
 
         assert_eq!(user_scaled_size(&desc, false), LogicalSize::new(400.0, 300.0));
+    }
+
+    #[test]
+    fn skia_setup_fails_with_an_error_when_gl_cannot_be_loaded() {
+        let result = create_skia_context(|_| std::ptr::null());
+
+        assert_eq!(
+            result.err().map(|error| error.to_string()).as_deref(),
+            Some("Could not create interface")
+        );
     }
 
     #[test]
