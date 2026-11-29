@@ -3,6 +3,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use crate::accessibility::IntoNode;
 use crate::modifiers::ModalEvent;
 use crate::prelude::*;
 
@@ -107,6 +108,67 @@ fn mask_text(text: &str, mask: char) -> String {
     masked
 }
 
+struct AccessibleTextLine {
+    node_id: accesskit::NodeId,
+    start: usize,
+    glyph_end: usize,
+    line_end: usize,
+    explicit_break: bool,
+}
+
+fn accessible_text_line(
+    text: &str,
+    parent_node: accesskit::NodeId,
+    line_number: usize,
+    range: Range<usize>,
+    explicit_break: bool,
+) -> Option<AccessibleTextLine> {
+    let start = range.start.min(text.len());
+    let line_end = range.end.min(text.len());
+    if start >= text.len() && !text.is_empty() {
+        return None;
+    }
+    let line_text = text.get(start..line_end)?;
+    let glyph_end = start + line_text.trim_end().len();
+    if start > glyph_end {
+        return None;
+    }
+    Some(AccessibleTextLine {
+        node_id: AccessNode::new_from_parent(parent_node, line_number).node_id(),
+        start,
+        glyph_end,
+        line_end,
+        explicit_break,
+    })
+}
+
+fn accessibility_text_position(
+    text: &str,
+    position: TextPosition,
+    lines: &[AccessibleTextLine],
+) -> Option<usize> {
+    let line = lines.iter().find(|line| line.node_id == position.node)?;
+    let line_text = text.get(line.start..line.glyph_end)?;
+    let mut graphemes = line_text.grapheme_indices(true);
+    for _ in 0..position.character_index {
+        if graphemes.next().is_none() {
+            return if line.explicit_break
+                && position.character_index == line_text.graphemes(true).count() + 1
+            {
+                Some(line.line_end)
+            } else {
+                None
+            };
+        }
+    }
+    Some(
+        line.start
+            + graphemes
+                .next()
+                .map_or(line_text.len(), |(byte_index, _)| byte_index),
+    )
+}
+
 // Keyboard-opened menus focus their items, so the textbox must be refocused before acting.
 fn menu_action(cx: &mut EventContext, textbox: Entity, action: TextEvent) {
     cx.with_current(textbox, |cx| cx.focus_with_visibility(true));
@@ -171,6 +233,8 @@ pub enum TextEvent {
     DeleteText(DeleteMovement),
     /// Move the cursor and selection.
     MoveCursor(TextMovement, bool),
+    /// Set the cursor and selection from an accessibility text selection.
+    SetSelection(usize, usize),
     /// Select all text.
     SelectAll,
     /// Select the word at the current cursor position.
@@ -2397,11 +2461,66 @@ where
 
             WindowEvent::ActionRequest(ActionRequest {
                 action: accesskit::Action::SetTextSelection,
-                target_tree: _,
-                target_node: _,
-                data: Some(ActionData::SetTextSelection(_selection)),
+                target_tree,
+                target_node,
+                data: Some(ActionData::SetTextSelection(selection)),
             }) => {
-                // TODO: Implement SetTextSelection action for screen reader support.
+                if *target_tree != accesskit::TreeId::ROOT
+                    || *target_node != cx.current.accesskit_id()
+                    || cx.is_disabled()
+                {
+                    return;
+                }
+                let text = cx
+                    .text_context
+                    .plain_editors
+                    .get(cx.current)
+                    .map(|editor| editor.raw_text().to_string())
+                    .unwrap_or_default();
+                let Some(shaped) = cx.text_context.text_shaped.get(cx.current) else { return };
+                let lines = shaped
+                    .pre_shaped
+                    .parley_layout
+                    .lines()
+                    .enumerate()
+                    .filter_map(|(line_number, line)| {
+                        accessible_text_line(
+                            &text,
+                            *target_node,
+                            line_number,
+                            line.text_range(),
+                            matches!(line.break_reason(), BreakReason::Explicit),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let Some(anchor) = accessibility_text_position(&text, selection.anchor, &lines)
+                else {
+                    return;
+                };
+                let Some(focus) = accessibility_text_position(&text, selection.focus, &lines) else {
+                    return;
+                };
+                cx.focus_with_visibility(true);
+                cx.emit(TextEvent::StartEdit);
+                cx.emit(TextEvent::SetSelection(anchor, focus));
+            }
+
+            WindowEvent::ActionRequest(ActionRequest {
+                action: accesskit::Action::SetValue,
+                target_tree,
+                target_node,
+                data: Some(ActionData::Value(value)),
+            }) => {
+                if *target_tree == accesskit::TreeId::ROOT
+                    && *target_node == cx.current.accesskit_id()
+                    && !cx.is_disabled()
+                    && !cx.is_read_only()
+                {
+                    cx.focus_with_visibility(true);
+                    cx.emit(TextEvent::StartEdit);
+                    cx.emit(TextEvent::SelectAll);
+                    cx.emit(TextEvent::InsertText(value.to_string()));
+                }
             }
 
             _ => {}
@@ -2517,6 +2636,18 @@ where
                 if self.edit && !self.show_placeholder.get() && !is_composing {
                     self.move_cursor(cx, movement, *selection);
                 }
+                self.reset_ime_position(cx);
+            }
+
+            TextEvent::SetSelection(anchor, focus) => {
+                self.word_selection_active = false;
+                self.word_selection_origin = None;
+                if let Some(mut driver) = cx.text_context.editor_driver(cx.current) {
+                    driver.select_byte_range(*anchor, *focus);
+                }
+                cx.needs_redraw();
+                cx.style.needs_access_update(cx.current);
+                self.reset_caret_timer(cx);
                 self.reset_ime_position(cx);
             }
 
@@ -2836,9 +2967,11 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        mask_text, selection_contains_position, word_range_at, word_ranges,
+        accessible_text_line, accessibility_text_position, mask_text, selection_contains_position,
+        word_range_at, word_ranges,
         word_selection_for_drag, word_selection_range_at, word_target,
     };
+    use accesskit::{NodeId, TextPosition};
 
     #[test]
     fn dictionary_segmentation_splits_japanese_words() {
@@ -2880,6 +3013,46 @@ mod tests {
     #[test]
     fn password_accessibility_value_is_masked_by_grapheme_and_preserves_newlines() {
         assert_eq!(mask_text("p👨‍👩‍👧‍👦\nword", '*'), "**\n****");
+    }
+
+    #[test]
+    fn accessibility_text_positions_map_utf8_graphemes_and_line_breaks() {
+        let text = "aé\nxy";
+        let first = accessible_text_line(text, NodeId(7), 0, 0..4, true).unwrap();
+        let second = accessible_text_line(text, NodeId(7), 1, 4..6, false).unwrap();
+        let lines = [first, second];
+        assert_eq!(
+            accessibility_text_position(
+                text,
+                TextPosition { node: lines[0].node_id, character_index: 1 },
+                &lines,
+            ),
+            Some(1)
+        );
+        assert_eq!(
+            accessibility_text_position(
+                text,
+                TextPosition { node: lines[0].node_id, character_index: 2 },
+                &lines,
+            ),
+            Some(3)
+        );
+        assert_eq!(
+            accessibility_text_position(
+                text,
+                TextPosition { node: lines[0].node_id, character_index: 3 },
+                &lines,
+            ),
+            Some(4)
+        );
+        assert_eq!(
+            accessibility_text_position(
+                text,
+                TextPosition { node: lines[1].node_id, character_index: 1 },
+                &lines,
+            ),
+            Some(5)
+        );
     }
 
     #[test]
