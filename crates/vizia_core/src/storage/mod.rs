@@ -291,7 +291,7 @@ mod tests {
         let animation = Animation::new(0, 0);
         play_held(&mut store, parent, animation, 10.0, start, Duration::from_secs(1));
         store.inherit_inline(child, parent);
-        // Playing it again keeps the first state, which ends first.
+        // Playing it again replaces the first state, which ends first.
         store.play_animation(parent, animation, start, Duration::from_secs(60), Duration::ZERO);
 
         let later = start + Duration::from_secs(2);
@@ -378,13 +378,29 @@ mod tests {
     }
 
     #[test]
-    fn removing_an_entity_with_a_restarted_animation_drops_it_from_both_states() {
+    fn stopping_a_restarted_animation_stops_it() {
+        let entity = Entity::new(1, 0);
+        let mut store = AnimatableVarSet::<f32>::default();
+        store.insert(entity, 20.0);
+        let start = Instant::now();
+        let animation = Animation::new(0, 0);
+        play_held(&mut store, entity, animation, 10.0, start, Duration::from_secs(60));
+        store.play_animation(entity, animation, start, Duration::from_secs(60), Duration::ZERO);
+
+        store.stop_animation(entity, animation);
+        store.tick(start);
+        assert_eq!(store.get(entity), Some(&20.0));
+        assert!(!store.has_active_animation(entity, animation));
+    }
+
+    #[test]
+    fn removing_an_entity_with_a_restarted_animation_stops_reporting_it() {
         let (removed, other) = (Entity::new(1, 0), Entity::new(2, 0));
         let mut store = AnimatableVarSet::<f32>::default();
         let start = Instant::now();
         let animation = Animation::new(0, 0);
         play_held(&mut store, removed, animation, 10.0, start, Duration::from_secs(1));
-        // Playing it again keeps the first state, which still lists the entity.
+        // Playing it again replaces the first state, which still runs.
         store.play_animation(removed, animation, start, Duration::from_secs(60), Duration::ZERO);
         play_held(&mut store, other, Animation::new(1, 0), 5.0, start, Duration::from_secs(60));
 
