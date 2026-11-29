@@ -15,7 +15,7 @@ use crate::context::ResourceContext;
 use crate::entity::Entity;
 use crate::prelude::IntoCssStr;
 // use crate::view::Canvas;
-use fluent_bundle::types::{FluentNumber, FluentNumberOptions};
+use fluent_bundle::types::FluentNumber;
 use fluent_bundle::{FluentArgs, FluentBundle, FluentResource, FluentValue};
 use hashbrown::{HashMap, HashSet};
 use jiff::Timestamp;
@@ -52,9 +52,10 @@ fn fluent_number<'a>(positional: &[FluentValue<'a>], named: &FluentArgs) -> Flue
 
     let mut number = match first {
         FluentValue::Number(num) => num.clone(),
-        FluentValue::String(value) => value
-            .parse::<FluentNumber>()
-            .unwrap_or_else(|_| FluentNumber::new(0.0, FluentNumberOptions::default())),
+        FluentValue::String(value) => match value.parse::<FluentNumber>() {
+            Ok(number) => number,
+            Err(_) => return FluentValue::Error,
+        },
         _ => return FluentValue::Error,
     };
 
@@ -990,6 +991,68 @@ mod tests {
         assert_eq!(format_datetime(year_minus_one, &[("year", "2-digit")]), string_value("-1"));
         assert_eq!(format_datetime(year_minus_9999, &[("year", "numeric")]), string_value("-9999"));
         assert_eq!(format_datetime(year_minus_9999, &[("year", "2-digit")]), string_value("-99"));
+    }
+
+    #[test]
+    fn number_accepts_numeric_strings_and_rejects_other_values() {
+        let args = FluentArgs::new();
+        assert_eq!(fluent_number(&[string_value("1234")], &args), FluentValue::from(1234.0));
+        assert_eq!(fluent_number(&[string_value("-12")], &args), FluentValue::from(-12.0));
+        assert_eq!(fluent_number(&[string_value("1e3")], &args), FluentValue::from(1000.0));
+        assert!(matches!(fluent_number(&[string_value("abc")], &args), FluentValue::Error));
+        assert!(matches!(fluent_number(&[string_value("")], &args), FluentValue::Error));
+        assert!(matches!(fluent_number(&[string_value(" 5")], &args), FluentValue::Error));
+        assert!(matches!(fluent_number(&[string_value("1,234")], &args), FluentValue::Error));
+        assert!(matches!(fluent_number(&[FluentValue::None], &args), FluentValue::Error));
+        assert!(matches!(fluent_number(&[], &args), FluentValue::Error));
+    }
+
+    #[test]
+    fn number_merges_named_options_into_a_numeric_string() {
+        let mut args = FluentArgs::new();
+        args.set("minimumFractionDigits", 3);
+        let FluentValue::Number(number) = fluent_number(&[string_value("2.5")], &args) else {
+            panic!("expected a number");
+        };
+        assert_eq!(number.as_string(), "2.500");
+    }
+
+    #[test]
+    fn number_passes_nan_and_infinite_strings_through_like_numbers() {
+        let args = FluentArgs::new();
+        let FluentValue::Number(nan) = fluent_number(&[string_value("NaN")], &args) else {
+            panic!("expected a number");
+        };
+        assert!(nan.value.is_nan());
+        assert_eq!(fluent_number(&[string_value("inf")], &args), FluentValue::from(f64::INFINITY));
+        assert_eq!(
+            fluent_number(&[string_value("-inf")], &args),
+            FluentValue::from(f64::NEG_INFINITY)
+        );
+    }
+
+    fn format_number_message(ftl: &str, value: &'static str) -> String {
+        let mut bundle = make_bundle("en-US".parse().unwrap());
+        bundle.add_resource(FluentResource::try_new(ftl.to_owned()).unwrap()).unwrap();
+        let mut args = FluentArgs::new();
+        args.set("value", value);
+        let pattern = bundle.get_message("message").unwrap().value().unwrap();
+        let mut errors = Vec::new();
+        bundle.format_pattern(pattern, Some(&args), &mut errors).into_owned()
+    }
+
+    #[test]
+    fn number_shows_an_error_in_a_message_for_a_string_that_is_not_a_number() {
+        let ftl = "message = { NUMBER($value) }";
+        assert_eq!(format_number_message(ftl, "abc"), "NUMBER()");
+        assert_eq!(format_number_message(ftl, "42"), "42");
+    }
+
+    #[test]
+    fn number_selects_the_default_variant_for_a_string_that_is_not_a_number() {
+        let ftl = "message = { NUMBER($value) ->\n    [0] No items\n   *[other] Some items\n}";
+        assert_eq!(format_number_message(ftl, "abc"), "Some items");
+        assert_eq!(format_number_message(ftl, "0"), "No items");
     }
 
     #[test]
