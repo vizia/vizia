@@ -14,7 +14,8 @@ pub use vizia_winit::tray_icon;
 
 #[cfg(all(not(feature = "winit"), feature = "baseview"))]
 pub use vizia_baseview::{
-    Application, ApplicationError, FramePolicy, ParentWindow, Window, WindowScalePolicy,
+    Application, ApplicationError, FramePolicy, ParentWindow, Window, WindowParentingPolicy,
+    WindowScalePolicy, baseview,
 };
 
 pub use vizia_core::*;
