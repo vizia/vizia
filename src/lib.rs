@@ -35,6 +35,7 @@ pub mod prelude {
 
     #[cfg(all(not(feature = "winit"), feature = "baseview"))]
     pub use vizia_baseview::{
-        Application, ApplicationError, FramePolicy, Window, WindowScalePolicy,
+        Application, ApplicationError, FramePolicy, Window, WindowParentingPolicy,
+        WindowScalePolicy,
     };
 }

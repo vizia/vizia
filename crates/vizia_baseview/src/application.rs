@@ -1,6 +1,6 @@
 use crate::window::ViziaWindow;
 use crate::window::{create_surface, user_scaled_size};
-use crate::window_settings::{FramePolicy, WindowScalePolicy};
+use crate::window_settings::{FramePolicy, WindowParentingPolicy, WindowScalePolicy};
 use baseview::{Window, WindowContext};
 use gl_rs as gl;
 use gl_rs::types::GLint;
@@ -13,7 +13,31 @@ use vizia_core::backend::*;
 use vizia_core::prelude::*;
 
 #[derive(Debug)]
-pub enum ApplicationError {}
+pub enum ApplicationError {
+    Baseview(baseview::Error),
+}
+
+impl From<baseview::Error> for ApplicationError {
+    fn from(err: baseview::Error) -> Self {
+        ApplicationError::Baseview(err)
+    }
+}
+
+impl std::fmt::Display for ApplicationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ApplicationError::Baseview(err) => write!(f, "baseview error: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for ApplicationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ApplicationError::Baseview(err) => Some(err),
+        }
+    }
+}
 
 ///Creating a new application creates a root `Window` and a `Context`. Views declared within the closure passed to `Application::new()` are added to the context and rendered into the root window.
 ///
@@ -180,6 +204,29 @@ where
         )
     }
 
+    /// Create a new window without showing it.
+    ///
+    /// Use [`Window::show`].
+    ///
+    /// * `parenting` - Parenting policy. Attached, deferred attach or detached.
+    /// * `host` - Callbacks into the system hosting the window.
+    pub fn create_window(
+        self,
+        parenting: WindowParentingPolicy,
+        host: Option<baseview::host::Host>,
+    ) -> Result<Window, baseview::Error> {
+        ViziaWindow::create(
+            parenting,
+            host,
+            self.window_description,
+            self.window_scale_policy,
+            self.frame_policy,
+            self.app,
+            self.on_idle,
+            self.ignore_default_theme,
+        )
+    }
+
     /// Takes a closure which will be called at the end of every loop of the application.
     ///
     /// The callback provides a place to run 'idle' processing and happens at the end of each loop but before drawing.
@@ -230,10 +277,10 @@ pub(crate) struct ApplicationRunner {
     pub dirty_surface: skia_safe::Surface,
     window_description: WindowDescription,
     /// `true` when the underlying baseview window was opened via
-    /// [`Application::open_parented`] (i.e. the vizia application is embedded
-    /// inside a host such as a DAW). Gates lifecycle decisions that
-    /// should be left to the host: when parented, vizia_baseview must
-    /// not interpret Cmd+Q as a close request, because closing the
+    /// [`Application::open_parented`] or [`Application::create_window`]
+    /// (i.e. the vizia application is embedded inside a host such as a DAW).
+    /// Gates lifecycle decisions that should be left to the host: when parented,
+    /// vizia_baseview must not interpret Cmd+Q as a close request, because closing the
     /// child window without the host's knowledge leaves the host with
     /// an empty plug-in shell.
     is_parented: bool,
