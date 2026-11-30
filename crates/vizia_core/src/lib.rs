@@ -105,7 +105,9 @@ pub mod prelude {
     pub use accesskit::{Action, Live, Role};
     pub use skia_safe::Canvas;
     pub use vizia_id::GenerationalId;
-    pub use vizia_input::{Code, Key, KeyChord, Modifiers, MouseButton, MouseButtonState};
+    pub use vizia_input::{
+        Code, Key, KeyChord, Modifiers, MouseButton, MouseButtonState, NamedKey,
+    };
     pub use vizia_storage::{Tree, TreeExt};
     pub use vizia_window::{Anchor, AnchorTarget, WindowButtons, WindowPosition, WindowSize};
 
