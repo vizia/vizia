@@ -133,7 +133,8 @@
 //! ```ftl
 //! price = Your total is { NUMBER($amount) }
 //! ```
-//! In Rust, pass numbers directly as arguments:
+//! In Rust, pass numbers directly as arguments (`NUMBER` also accepts a numeric string, and shows
+//! `NUMBER()` for a string that isn't a number):
 //! ```ignore
 //! # use vizia_core::prelude::*;
 //! # let mut cx = &mut Context::default();
