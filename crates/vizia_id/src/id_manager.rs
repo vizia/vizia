@@ -102,7 +102,8 @@ mod tests {
     #[test]
     fn new() {
         let id_manager = IdManager::<Entity>::new();
-        assert!(id_manager.generation.is_empty());
+        assert_eq!(id_manager.generation, vec![0]);
+        assert!(id_manager.is_alive(Entity::root()));
         assert!(id_manager.free_list.is_empty());
     }
 
@@ -111,7 +112,7 @@ mod tests {
     fn create() {
         let mut id_manager = IdManager::<Entity>::new();
         let id = id_manager.create();
-        assert_eq!(id, Entity::new(0, 0));
+        assert_eq!(id, Entity::new(1, 0));
     }
 
     /// Test for creating mutiple ids.
@@ -122,10 +123,10 @@ mod tests {
         let id2 = id_manager.create();
         let id3 = id_manager.create();
         let id4 = id_manager.create();
-        assert_eq!(id1, Entity::new(0, 0));
-        assert_eq!(id2, Entity::new(1, 0));
-        assert_eq!(id3, Entity::new(2, 0));
-        assert_eq!(id4, Entity::new(3, 0));
+        assert_eq!(id1, Entity::new(1, 0));
+        assert_eq!(id2, Entity::new(2, 0));
+        assert_eq!(id3, Entity::new(3, 0));
+        assert_eq!(id4, Entity::new(4, 0));
     }
 
     /// Test for removing an id.
@@ -160,19 +161,19 @@ mod tests {
 
     /// Test for reusing an id.
     #[test]
-    fn resuse() {
+    fn reuse() {
         let mut id_manager = IdManager::<Entity>::new();
         let id1 = id_manager.create();
         id_manager.destroy(id1);
         let id2 = id_manager.create();
-        assert_eq!(id2, Entity::new(1, 0));
+        assert_eq!(id2, Entity::new(2, 0));
         for _ in 0..MINIMUM_FREE_INDICES - 1 {
             let id = id_manager.create();
             id_manager.destroy(id);
         }
 
         let id3 = id_manager.create();
-        assert_eq!(id3, Entity::new(0, 1));
+        assert_eq!(id3, Entity::new(1, 1));
     }
 
     /// Test the is_alive() method.
