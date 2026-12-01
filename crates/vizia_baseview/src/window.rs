@@ -198,7 +198,7 @@ impl ViziaWindow {
     }
 
     /// Create a new window that is attached to a parent, waiting for a parent, or
-    /// floating, without showing it.
+    /// detached, without showing it.
     ///
     /// * `parenting` - Parenting policy. Attached, deferred attach or detached.
     /// * `host` - Callbacks into the system hosting the window.

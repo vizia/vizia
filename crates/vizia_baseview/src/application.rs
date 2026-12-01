@@ -316,6 +316,14 @@ impl ApplicationRunner {
         }
     }
 
+    /// Apply a new logical window size, before the user scale factor.
+    ///
+    /// Driven by `WindowEvent::SetSize(WindowSize)`.
+    fn apply_inner_size(&mut self, new_inner_size: WindowSize) {
+        self.window_description.inner_size = new_inner_size;
+        self.apply_window_description_size();
+    }
+
     /// Apply a new user scale factor: resize the embedded window,
     /// then update vizia's tracked DPI factor + root viewport bounds and
     /// recreate the Skia render surfaces at the window's current size.
@@ -329,7 +337,10 @@ impl ApplicationRunner {
     /// old size until the `Resized` from the next loop applies the new one.
     fn apply_user_scale(&mut self, new_user_scale: f64) {
         self.window_description.user_scale_factor = new_user_scale;
+        self.apply_window_description_size();
+    }
 
+    fn apply_window_description_size(&mut self) {
         // baseview treats the user scale factor as part of its
         // logical size, so the size we hand to `Window::resize` is
         // already user-scaled. The HiDPI factor is applied on top by
@@ -337,8 +348,6 @@ impl ApplicationRunner {
         // can't be resized outside its min and max size, so the size is
         // clamped the same way here and the surfaces match the window.
         let scaled_logical = user_scaled_size(&self.window_description, self.is_parented);
-        let scaled_logical_w = scaled_logical.width;
-        let scaled_logical_h = scaled_logical.height;
         self.window_context.resize(scaled_logical).expect("Failed to resize window");
 
         // Use the window's own size rather than working it out here, since
@@ -369,6 +378,7 @@ impl ApplicationRunner {
         // scale change requests get latched into locals here and applied
         // after the drain.
         let mut pending_user_scale: Option<f64> = None;
+        let mut pending_inner_size: Option<WindowSize> = None;
         self.event_manager.flush_events(self.cx.context(), |window_event| {
             // For some reason calling window.close() crashes baseview on macos
             // WindowEvent::WindowClose => *should_close = true,
@@ -382,6 +392,9 @@ impl ApplicationRunner {
                 WindowEvent::SetUserScale(factor) => {
                     pending_user_scale = Some(*factor);
                 }
+                WindowEvent::SetSize(size) => {
+                    pending_inner_size = Some(*size);
+                }
                 WindowEvent::SetCursor(icon) => {
                     _ = self.window_context.set_mouse_cursor(translate_mouse_cursor(*icon))
                 }
@@ -389,6 +402,9 @@ impl ApplicationRunner {
             }
         });
 
+        if let Some(new_inner_size) = pending_inner_size {
+            self.apply_inner_size(new_inner_size);
+        }
         if let Some(new_user_scale) = pending_user_scale {
             self.apply_user_scale(new_user_scale);
         }
