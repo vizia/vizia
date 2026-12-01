@@ -411,6 +411,124 @@ mod tests {
         assert_eq!(cx.style.background_repeat.get(entity), None);
     }
 
+    const HELD: &str = "
+        @keyframes fade {
+            from { opacity: 0.5; translate: 10px 10px; } to { opacity: 0.5; translate: 10px 10px; }
+        }
+        @keyframes slide { from { translate: 10px 10px; } to { translate: 10px 10px; } }
+        @keyframes nudge { from { translate: 20px 20px; } to { translate: 20px 20px; } }";
+
+    const LONG: Duration = Duration::from_secs(60);
+
+    fn held() -> (Context, Entity) {
+        let mut cx = Context::default();
+        cx.windows.entry(Entity::root()).or_default();
+        cx.add_stylesheet(HELD).unwrap();
+        let entity = Element::new(&mut cx).entity();
+        (cx, entity)
+    }
+
+    fn translate(x: f32) -> Translate {
+        Translate::new(Length::px(x), Length::px(x))
+    }
+
+    /// Lets every animation started with `DURATION` finish, then runs the frame that removes it.
+    fn finish(cx: &mut Context) {
+        std::thread::sleep(DURATION);
+        animation_system(cx);
+        animation_system(cx);
+    }
+
+    #[test]
+    fn restarting_an_animation_with_a_shorter_duration_ends_with_the_restart() {
+        let (mut cx, entity) = held();
+        EventContext::new_with_current(&mut cx, entity).play_animation(
+            "fade",
+            LONG,
+            Duration::ZERO,
+        );
+        animation_system(&mut cx);
+        EventContext::new_with_current(&mut cx, entity).play_animation(
+            "fade",
+            DURATION,
+            Duration::ZERO,
+        );
+        animation_system(&mut cx);
+        finish(&mut cx);
+
+        assert_eq!(cx.style.opacity.get(entity), None);
+        assert_eq!(cx.style.translate.get(entity), None);
+    }
+
+    #[test]
+    fn setting_a_value_on_an_animating_view_keeps_it_animating() {
+        let (mut cx, entity) = held();
+        let mut ex = EventContext::new_with_current(&mut cx, entity);
+        ex.play_animation("slide", LONG, Duration::ZERO);
+        animation_system(&mut cx);
+
+        let mut ex = EventContext::new_with_current(&mut cx, entity);
+        ex.set_translate(translate(5.0));
+        assert!(ex.is_animating("slide"));
+        assert_eq!(cx.style.translate.get(entity), Some(&translate(10.0)));
+    }
+
+    #[test]
+    fn an_animation_played_after_setting_a_value_replaces_the_one_playing() {
+        let (mut cx, entity) = held();
+        EventContext::new_with_current(&mut cx, entity).play_animation(
+            "slide",
+            LONG,
+            Duration::ZERO,
+        );
+        animation_system(&mut cx);
+
+        let mut ex = EventContext::new_with_current(&mut cx, entity);
+        ex.set_translate(translate(5.0));
+        ex.play_animation("nudge", DURATION, Duration::ZERO);
+        animation_system(&mut cx);
+        assert_eq!(cx.style.translate.get(entity), Some(&translate(20.0)));
+        finish(&mut cx);
+
+        assert_eq!(cx.style.translate.get(entity), Some(&translate(5.0)));
+    }
+
+    /// Builds two views with a translation each and plays `slide` on the second, so removing the
+    /// first moves the second's value into the freed slot.
+    fn setup_removal() -> (Context, Entity, Entity) {
+        let (mut cx, removed) = held();
+        let entity = Element::new(&mut cx).entity();
+        EventContext::new_with_current(&mut cx, removed).set_translate(translate(1.0));
+        let mut ex = EventContext::new_with_current(&mut cx, entity);
+        ex.set_translate(translate(5.0));
+        ex.play_animation("slide", LONG, Duration::ZERO);
+        animation_system(&mut cx);
+        (cx, removed, entity)
+    }
+
+    #[test]
+    fn removing_a_view_keeps_another_view_animating() {
+        let (mut cx, removed, entity) = setup_removal();
+        cx.remove(removed);
+        assert!(EventContext::new_with_current(&mut cx, entity).is_animating("slide"));
+        assert_eq!(cx.style.translate.get(entity), Some(&translate(10.0)));
+    }
+
+    #[test]
+    fn an_animation_played_after_removing_a_view_replaces_the_one_playing() {
+        let (mut cx, removed, entity) = setup_removal();
+        cx.remove(removed);
+        EventContext::new_with_current(&mut cx, entity).play_animation(
+            "nudge",
+            DURATION,
+            Duration::ZERO,
+        );
+        animation_system(&mut cx);
+        finish(&mut cx);
+
+        assert_eq!(cx.style.translate.get(entity), Some(&translate(5.0)));
+    }
+
     #[test]
     fn caret_color_transition_reaches_the_new_rule_value() {
         let mut cx = Context::default();

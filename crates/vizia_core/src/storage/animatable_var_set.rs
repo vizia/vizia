@@ -189,14 +189,11 @@ where
             let active_anim_index = self.inline_data.sparse[entity_index].anim_index as usize;
 
             // The entity's animation ends with it, and the next tick removes the finished state.
-            // Nothing keeps referring to the entity, so it is neither re-indexed nor reported. An
-            // entity listed by any state has a valid index, and restarting an animation can leave
-            // it listed by an earlier state too.
+            // Nothing keeps referring to the entity, so it is neither re-indexed nor reported.
             if active_anim_index < self.active_animations.len() {
-                self.active_animations[active_anim_index].t = 1.0;
-                for state in self.active_animations.iter_mut() {
-                    state.entities.remove(&entity);
-                }
+                let anim_state = &mut self.active_animations[active_anim_index];
+                anim_state.t = 1.0;
+                anim_state.entities.remove(&entity);
                 self.inline_data.sparse[entity_index].anim_index = u32::MAX;
             }
 
@@ -412,11 +409,14 @@ where
     }
 
     /// Play an animation for a given entity.
+    ///
+    /// The new state starts when it is played (see `AnimationState::play`), so `_start_time` is
+    /// not used.
     pub(crate) fn play_animation(
         &mut self,
         entity: Entity,
         animation: Animation,
-        start_time: Instant,
+        _start_time: Instant,
         duration: Duration,
         delay: Duration,
     ) {
@@ -432,38 +432,23 @@ where
         }
 
         if entity_index < self.inline_data.sparse.len() {
+            // The new state replaces the one playing, including when it is the same animation
+            // being restarted, so the entity is only ever listed by the state it is playing.
             let active_anim_index = self.inline_data.sparse[entity_index].anim_index as usize;
             if active_anim_index < self.active_animations.len() {
                 let anim_state = &mut self.active_animations[active_anim_index];
-                if anim_state.id == animation {
-                    anim_state.active = true;
-                    anim_state.t = 0.0;
-                    anim_state.start_time = start_time;
-                    anim_state.output = Some(
-                        self.animations
-                            .get(animation)
-                            .cloned()
-                            .unwrap()
-                            .keyframes
-                            .first()
-                            .unwrap()
-                            .value
-                            .clone(),
-                    );
-                } else {
-                    anim_state.output = Some(
-                        self.animations
-                            .get(animation)
-                            .cloned()
-                            .unwrap()
-                            .keyframes
-                            .first()
-                            .unwrap()
-                            .value
-                            .clone(),
-                    );
-                    anim_state.entities.remove(&entity);
-                }
+                anim_state.output = Some(
+                    self.animations
+                        .get(animation)
+                        .cloned()
+                        .unwrap()
+                        .keyframes
+                        .first()
+                        .unwrap()
+                        .value
+                        .clone(),
+                );
+                anim_state.entities.remove(&entity);
             }
 
             // Safe to unwrap because already checked that the animation exists
