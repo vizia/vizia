@@ -715,7 +715,7 @@ mod tests {
             async move {
                 let attempt = attempts.fetch_add(1, AtomicOrdering::AcqRel) + 1;
                 if attempt == 1 {
-                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    std::future::pending::<()>().await;
                 }
                 Ok::<usize, std::convert::Infallible>(attempt)
             }
