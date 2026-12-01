@@ -11,7 +11,10 @@ use vizia_storage::SparseSet;
 /// All bounds are in the coordinate space of the layout parent of the entity, i.e. they include the
 /// local transform of the entity but not the transforms of its ancestors, and they are not limited
 /// by the clip paths of ancestors. This keeps them valid when an ancestor is transformed (e.g.
-/// scrolled) or clipped differently. Empty (zero-sized) boxes mean nothing is drawn.
+/// scrolled) or clipped differently. An exception is the blur of a shadow, whose reach depends on
+/// how the transform in window coordinates stretches each axis, so the transform system redraws
+/// blurred shadows below a view whose transform changes that. Empty (zero-sized) boxes mean
+/// nothing is drawn.
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(crate) struct DrawBounds {
     /// The bounds drawn by the entity itself.
