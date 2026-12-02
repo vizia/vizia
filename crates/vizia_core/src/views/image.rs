@@ -34,6 +34,10 @@ impl View for Image {
 }
 
 /// A view which presents an SVG image.
+///
+/// By default the SVG viewport fills the view without repeating. The SVG's
+/// `preserveAspectRatio` attribute still controls how its content fits that
+/// viewport. Both defaults can be overridden with background styles.
 pub struct Svg {}
 
 impl Svg {
