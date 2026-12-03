@@ -402,11 +402,14 @@ impl ApplicationRunner {
             }
         });
 
-        if let Some(new_inner_size) = pending_inner_size {
-            self.apply_inner_size(new_inner_size);
-        }
-        if let Some(new_user_scale) = pending_user_scale {
-            self.apply_user_scale(new_user_scale);
+        match (pending_inner_size, pending_user_scale) {
+            (Some(new_inner_size), Some(new_user_scale)) => {
+                self.window_description.inner_size = new_inner_size;
+                self.apply_user_scale(new_user_scale);
+            }
+            (Some(new_inner_size), None) => self.apply_inner_size(new_inner_size),
+            (None, Some(new_user_scale)) => self.apply_user_scale(new_user_scale),
+            (None, None) => {}
         }
 
         // if *cx.window_size() != self.current_window_size
