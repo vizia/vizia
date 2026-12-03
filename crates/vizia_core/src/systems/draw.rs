@@ -1248,8 +1248,6 @@ mod tests {
         scale: f64,
     ) -> impl Fn(usize, usize) -> [u8; 4] {
         use skia_safe::wrapper::PointerWrapper;
-        use skia_safe::{AlphaType, ColorType, ImageInfo};
-
         fn svg_state(cx: &Context) -> (skia_safe::svg::Length, skia_safe::svg::Length, (f32, f32)) {
             let id = cx.resource_manager.image_ids.get("image.svg").unwrap();
             let crate::resource::ImageOrSvg::Svg(svg) = &cx.resource_manager.images[id].image
@@ -1294,6 +1292,16 @@ mod tests {
         crate::systems::style_system(&mut cx);
         cx.cache.set_bounds(probe, BoundingBox { x: 10.0, y: 10.0, w: 20.0, h: 20.0 });
 
+        let pixels = paint_entity(&mut cx, probe);
+        if let Some(original) = original_svg_state {
+            assert_eq!(svg_state(&cx), original);
+        }
+        pixels
+    }
+
+    fn paint_entity(cx: &mut Context, probe: Entity) -> impl Fn(usize, usize) -> [u8; 4] + use<> {
+        use skia_safe::{AlphaType, ColorType, ImageInfo};
+
         let info = ImageInfo::new((60, 40), ColorType::RGBA8888, AlphaType::Premul, None);
         let mut surface = skia_safe::surfaces::raster(&info, None, None).unwrap();
         let mut draw_cx = DrawContext {
@@ -1311,9 +1319,6 @@ mod tests {
         };
         draw_cx.draw_shadows(surface.canvas());
         draw_cx.draw_background(surface.canvas());
-        if let Some(original) = original_svg_state {
-            assert_eq!(svg_state(&cx), original);
-        }
 
         let mut pixels = vec![0u8; 60 * 40 * 4];
         assert!(surface.read_pixels(&info, &mut pixels, 60 * 4, (0, 0)));
@@ -1325,6 +1330,56 @@ mod tests {
 
     const TEST_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2" viewBox="0 0 4 2" preserveAspectRatio="none"><rect width="4" height="2" fill="#ff0000"/></svg>"##;
     const VIEWBOX_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 2"><rect width="4" height="2" fill="#ff0000"/></svg>"##;
+
+    fn paint_svg_view(
+        svg: &'static str,
+        css: &str,
+        scale: f64,
+    ) -> impl Fn(usize, usize) -> [u8; 4] {
+        let mut cx = Context::default();
+        cx.style.dpi_factor = scale;
+        cx.add_stylesheet(include_str!("../../resources/themes/default_layout.css")).unwrap();
+        cx.add_stylesheet(crate::util::CSS::from_string(css)).unwrap();
+        let probe = Svg::new(&mut cx, svg).class("probe").entity();
+        crate::systems::style_system(&mut cx);
+        cx.cache.set_bounds(probe, BoundingBox { x: 10.0, y: 10.0, w: 20.0, h: 20.0 });
+        paint_entity(&mut cx, probe)
+    }
+
+    #[test]
+    fn svg_views_fit_their_bounds_and_allow_background_overrides() {
+        const ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect x="20" width="4" height="24" fill="#ff0000"/></svg>"##;
+        const WIDE_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2" viewBox="0 0 4 2"><rect width="4" height="2" fill="#ff0000"/></svg>"##;
+
+        for scale in [1.0, 2.0] {
+            let pixel = paint_svg_view(ICON, "", scale);
+            assert_eq!(pixel(28, 20), RED, "scale {scale}");
+            assert_eq!(pixel(25, 20), [0, 0, 0, 0], "scale {scale}");
+        }
+
+        let pixel = paint_svg_view(TEST_SVG, "", 1.0);
+        assert_eq!(pixel(11, 11), RED);
+        assert_eq!(pixel(28, 28), RED);
+
+        for svg in [WIDE_SVG, VIEWBOX_SVG] {
+            let pixel = paint_svg_view(svg, "", 1.0);
+            assert_eq!(pixel(11, 11), [0, 0, 0, 0]);
+            assert_eq!(pixel(11, 16), RED);
+            assert_eq!(pixel(28, 23), RED);
+            assert_eq!(pixel(28, 28), [0, 0, 0, 0]);
+        }
+
+        let pixel = paint_svg_view(TEST_SVG, ".probe { background-size: 4px 4px; }", 1.0);
+        assert_eq!(pixel(11, 11), RED);
+        assert_eq!(pixel(15, 11), [0, 0, 0, 0]);
+
+        let pixel = paint_svg_view(
+            TEST_SVG,
+            ".probe { background-size: 4px 4px; background-repeat: repeat; }",
+            1.0,
+        );
+        assert_eq!(pixel(15, 11), RED);
+    }
 
     #[test]
     fn unresolved_background_calculations_do_not_panic() {
