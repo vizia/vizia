@@ -802,12 +802,19 @@ fn internal_state_updates(cx: &mut Context, window_event: &WindowEvent, meta: &m
         WindowEvent::MouseLeave => {
             cx.set_pseudo_class(meta.origin, PseudoClassFlags::OVER, false);
 
-            let ancestors = LayoutParentIterator::new(&cx.tree, cx.hovered).collect::<Vec<_>>();
+            let hovered = cx.hovered;
+            let ancestors = LayoutParentIterator::new(&cx.tree, hovered).collect::<Vec<_>>();
             for ancestor in ancestors {
                 cx.set_pseudo_class(ancestor, PseudoClassFlags::HOVER, false);
             }
 
             cx.hovered = Entity::null();
+
+            // Let the view that lost hover know, as the hover system does when the cursor moves
+            // between views, so things like tooltips close when the cursor leaves the window.
+            if cx.entity_manager.is_alive(hovered) {
+                cx.send_event(Event::new(WindowEvent::MouseOut).target(hovered));
+            }
         }
 
         _ => {}
@@ -894,6 +901,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
     use vizia_id::GenerationalId;
+    use vizia_storage::TreeIterator;
 
     #[derive(Clone, Copy, Debug)]
     struct Derived;
@@ -1077,5 +1085,141 @@ mod tests {
             ]
         );
         assert_eq!(*cx.modifiers(), Modifiers::empty());
+    }
+
+    fn dispatch(cx: &mut BackendContext, event: WindowEvent) {
+        cx.emit_window_event(Entity::root(), event);
+        EventManager::new().flush_events(&mut cx.0, |_| {});
+    }
+
+    type MouseOutVisit = (Entity, Entity, Propagation, Modifiers);
+
+    /// Records each `MouseOut` that reaches the view it's attached to.
+    struct MouseOutRecorder(Rc<RefCell<Vec<MouseOutVisit>>>);
+
+    impl Model for MouseOutRecorder {
+        fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
+            event.map(|window_event: &WindowEvent, meta| {
+                if matches!(window_event, WindowEvent::MouseOut) {
+                    self.0.borrow_mut().push((
+                        cx.current(),
+                        meta.target,
+                        meta.propagation,
+                        *cx.modifiers(),
+                    ));
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn window_leave_bubbles_one_mouse_out_from_the_hovered_view() {
+        let root = Entity::root();
+        let mut cx = BackendContext::new(Context::new());
+        cx.0.windows.insert(root, Default::default());
+        cx.0.add_built_in_styles();
+        let parent = Element::new(&mut cx.0).size(Pixels(80.0)).entity();
+        let child = cx.0.with_current(parent, |cx| Element::new(cx).size(Pixels(50.0)).entity());
+        cx.set_window_size(root, 100.0, 100.0);
+        cx.process_style_updates();
+        cx.process_visual_updates();
+        let visits = Rc::new(RefCell::new(Vec::new()));
+        for entity in [child, parent] {
+            cx.with_current(entity, |cx| {
+                MouseOutRecorder(visits.clone()).build(cx);
+            });
+        }
+        let targets = Rc::new(RefCell::new(Vec::new()));
+        let record = targets.clone();
+        cx.0.add_global_listener(move |_, event| {
+            event.map(|window_event: &WindowEvent, meta| {
+                if matches!(window_event, WindowEvent::MouseOut) {
+                    record.borrow_mut().push(meta.target);
+                }
+            });
+        });
+        let bubbled_from_child = |modifiers| {
+            [child, parent].map(|view| (view, child, Propagation::Up, modifiers)).to_vec()
+        };
+
+        // Moving off the child inside the window.
+        dispatch(&mut cx, WindowEvent::MouseMove(25.0, 25.0));
+        assert_eq!(cx.0.hovered, child);
+        visits.take();
+        targets.take();
+        *cx.modifiers() = Modifiers::CTRL;
+        dispatch(&mut cx, WindowEvent::MouseMove(90.0, 90.0));
+        assert_eq!(visits.take(), bubbled_from_child(Modifiers::CTRL));
+        assert_eq!(targets.take(), [child]);
+
+        // Leaving the window from the child sends the same event, once.
+        dispatch(&mut cx, WindowEvent::MouseMove(25.0, 25.0));
+        assert_eq!(cx.0.hovered, child);
+        visits.take();
+        targets.take();
+        *cx.modifiers() = Modifiers::SHIFT;
+        cx.emit_window_event(root, WindowEvent::MouseLeave);
+        cx.emit_window_event(root, WindowEvent::MouseLeave);
+        *cx.modifiers() = Modifiers::ALT;
+        EventManager::new().flush_events(&mut cx.0, |_| {});
+        assert_eq!(cx.0.hovered, Entity::null());
+        assert_eq!(visits.take(), bubbled_from_child(Modifiers::SHIFT));
+        assert_eq!(targets.take(), [child]);
+        assert_eq!(*cx.modifiers(), Modifiers::ALT);
+
+        // A hovered view that has since been removed gets nothing.
+        dispatch(&mut cx, WindowEvent::MouseEnter);
+        dispatch(&mut cx, WindowEvent::MouseMove(25.0, 25.0));
+        assert_eq!(cx.0.hovered, child);
+        cx.0.remove(child);
+        visits.take();
+        targets.take();
+        dispatch(&mut cx, WindowEvent::MouseLeave);
+        assert_eq!(cx.0.hovered, Entity::null());
+        assert_eq!(visits.take(), []);
+        assert_eq!(targets.take(), []);
+    }
+
+    #[test]
+    fn hover_tooltip_closes_when_the_pointer_leaves_the_window() {
+        fn tip(cx: &mut Context) -> Handle<'_, Tooltip> {
+            Tooltip::new(cx, |cx| {
+                Label::new(cx, "Tip");
+            })
+        }
+
+        let open_tooltips = |cx: &BackendContext| {
+            TreeIterator::full(&cx.0.tree)
+                .filter(|entity| {
+                    cx.0.views.get(entity).and_then(|view| view.element()) == Some("tooltip")
+                })
+                .filter_map(|tooltip| cx.0.tree.get_layout_parent(tooltip))
+                .collect::<Vec<_>>()
+        };
+
+        let root = Entity::root();
+        let mut cx = BackendContext::new(Context::new());
+        cx.0.windows.insert(root, Default::default());
+        cx.0.add_built_in_styles();
+        let hovered = Element::new(&mut cx.0).size(Pixels(50.0)).tooltip(tip).entity();
+        let focused =
+            Element::new(&mut cx.0).size(Pixels(50.0)).focusable(true).tooltip(tip).entity();
+        cx.set_window_size(root, 100.0, 100.0);
+        cx.process_style_updates();
+        cx.process_visual_updates();
+
+        // A tooltip shown for keyboard focus isn't about the cursor, so it should stay open.
+        EventContext::new_with_current(&mut cx.0, focused).focus_with_visibility(true);
+        EventManager::new().flush_events(&mut cx.0, |_| {});
+        assert_eq!(open_tooltips(&cx), [focused]);
+
+        dispatch(&mut cx, WindowEvent::MouseEnter);
+        dispatch(&mut cx, WindowEvent::MouseMove(25.0, 25.0));
+        assert_eq!(cx.0.hovered, hovered);
+        assert_eq!(open_tooltips(&cx), [hovered, focused]);
+
+        dispatch(&mut cx, WindowEvent::MouseLeave);
+        assert_eq!(open_tooltips(&cx), [focused], "only the hover tooltip should close");
+        assert_eq!(cx.focused(), focused);
     }
 }
