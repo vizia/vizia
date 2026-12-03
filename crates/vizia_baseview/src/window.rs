@@ -1,7 +1,8 @@
 use crate::application::ApplicationRunner;
-use crate::window_settings::{FramePolicy, WindowScalePolicy};
+use crate::window_settings::{FramePolicy, WindowParentingPolicy, WindowScalePolicy};
 use baseview::dpi::LogicalSize;
 use baseview::gl::GlConfig;
+use baseview::host::Host;
 use baseview::{
     Event, EventStatus, HandlerError, Window, WindowContext, WindowHandler, WindowSettings,
 };
@@ -121,6 +122,7 @@ impl ViziaWindow {
 
         cx.0.windows.insert(
             Entity::root(),
+            // ?: should `scale_factor: window_scale_factor as f32` be put here too?
             WindowState { window_description: win_desc.clone(), ..Default::default() },
         );
 
@@ -193,6 +195,61 @@ impl ViziaWindow {
 
         window.show().expect("Failed to show baseview window");
         window
+    }
+
+    /// Create a new window that is attached to a parent, waiting for a parent, or
+    /// detached, without showing it.
+    ///
+    /// * `parenting` - Parenting policy. Attached, deferred attach or detached.
+    /// * `host` - Callbacks into the system hosting the window.
+    /// * `app` - The Vizia application builder.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create<F>(
+        parenting: WindowParentingPolicy,
+        host: Option<Host>,
+        win_desc: WindowDescription,
+        scale_policy: WindowScalePolicy,
+        frame_policy: FramePolicy,
+        app: F,
+        on_idle: Option<Box<dyn Fn(&mut Context) + Send>>,
+        ignore_default_theme: bool,
+    ) -> Result<Window, baseview::Error>
+    where
+        F: Fn(&mut Context),
+        F: 'static + Send,
+    {
+        let is_parented = parenting.is_parented();
+
+        let mut window_settings = window_settings(&win_desc, scale_policy, is_parented);
+        match parenting {
+            WindowParentingPolicy::Attached(parent) => window_settings.parent = Some(parent),
+            WindowParentingPolicy::Deferred => window_settings.wait_for_parent = true,
+            WindowParentingPolicy::Detached => {}
+        }
+
+        Window::create_with_host(
+            window_settings,
+            move |window: WindowContext| -> Result<ViziaWindow, HandlerError> {
+                Runtime::init_on_ui_thread();
+                let mut cx = Context::new();
+
+                cx.ignore_default_theme = ignore_default_theme;
+                cx.add_built_in_styles();
+
+                let cx = BackendContext::new(cx);
+
+                Ok(ViziaWindow::new(
+                    cx,
+                    win_desc,
+                    frame_policy,
+                    window,
+                    Some(Box::new(app)),
+                    on_idle,
+                    is_parented,
+                ))
+            },
+            host,
+        )
     }
 
     /// Open a new window that blocks the current thread until the window is destroyed.
