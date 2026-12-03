@@ -6,14 +6,36 @@ use gl_rs as gl;
 use gl_rs::types::GLint;
 use raw_window_handle::HasWindowHandle;
 use skia_safe::gpu::gl::FramebufferInfo;
+use std::fmt::Display;
 use vizia_core::events::EventManager;
 
 use crate::proxy::ProxyQueue;
 use vizia_core::backend::*;
 use vizia_core::prelude::*;
 
+/// An error from opening or running a window.
 #[derive(Debug)]
-pub enum ApplicationError {}
+pub enum ApplicationError {
+    /// baseview couldn't create, show or run the window, or the window's OpenGL or Skia setup
+    /// failed.
+    BaseviewError(baseview::Error),
+}
+
+impl From<baseview::Error> for ApplicationError {
+    fn from(error: baseview::Error) -> Self {
+        ApplicationError::BaseviewError(error)
+    }
+}
+
+impl Display for ApplicationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ApplicationError::BaseviewError(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ApplicationError {}
 
 ///Creating a new application creates a root `Window` and a `Context`. Views declared within the closure passed to `Application::new()` are added to the context and rendered into the root window.
 ///
@@ -140,6 +162,9 @@ where
     /// is rendered at the device DPI rather than bitmap-scaled by the OS. This is a no-op on
     /// other platforms.
     ///
+    /// Returns an error if the window can't be opened, including when its OpenGL context or
+    /// renderer can't be set up, or if its event loop fails.
+    ///
     /// * `app` - The Vizia application builder.
     pub fn run(self) -> Result<(), ApplicationError> {
         // SAFETY: `run` is the standalone entry point, so this process owns its DPI mode. This
@@ -153,9 +178,7 @@ where
             self.app,
             self.on_idle,
             self.ignore_default_theme,
-        );
-
-        Ok(())
+        )
     }
 
     /// Open a new child window.
@@ -166,9 +189,13 @@ where
     /// This never changes the process DPI mode: the host owns it, and embedded editors must not
     /// set it.
     ///
+    /// Returns an error if the window can't be opened, including when its OpenGL context or
+    /// renderer can't be set up. A plugin can then tell its host it has no editor instead of
+    /// taking the host down.
+    ///
     /// * `parent` - The parent window.
     /// * `app` - The Vizia application builder.
-    pub fn open_parented<P: HasWindowHandle>(self, parent: &P) -> Window {
+    pub fn open_parented<P: HasWindowHandle>(self, parent: &P) -> Result<Window, ApplicationError> {
         ViziaWindow::open_parented(
             parent,
             self.window_description,
@@ -621,7 +648,8 @@ impl ApplicationRunner {
         let width = new_size.physical.width.max(1) as i32;
         let height = new_size.physical.height.max(1) as i32;
 
-        self.surface = create_surface((width, height), fb_info, &mut self.gr_context);
+        self.surface = create_surface((width, height), fb_info, &mut self.gr_context)
+            .expect("Could not create skia surface");
 
         self.dirty_surface = self.surface.new_surface_with_dimensions((width, height)).unwrap();
 
