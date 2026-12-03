@@ -20,7 +20,7 @@ use accesskit_winit::Adapter;
 use copypasta::wayland_clipboard::create_clipboards_from_external;
 use hashbrown::HashMap;
 use log::warn;
-use std::{error::Error, fmt::Display, sync::Arc};
+use std::{error::Error, fmt::Display, path::PathBuf, sync::Arc};
 use vizia_input::ImeState;
 
 // #[cfg(feature = "accesskit")]
@@ -133,6 +133,8 @@ pub struct Application {
     event_loop_proxy: EventLoopProxy<UserEvent>,
     windows: HashMap<WindowId, WinState>,
     window_ids: HashMap<Entity, WindowId>,
+    /// File drags from the OS received since the last pass of the event loop.
+    pending_file_drags: Vec<(Entity, FileDragEvent)>,
     custom_cursors: Arc<HashMap<CursorIcon, CustomCursor>>,
     exit_when_no_windows: bool,
     had_windows: bool,
@@ -207,6 +209,7 @@ impl Application {
             event_loop_proxy: proxy,
             windows: HashMap::new(),
             window_ids: HashMap::new(),
+            pending_file_drags: Vec::new(),
             custom_cursors: Arc::new(HashMap::new()),
             exit_when_no_windows: true,
             had_windows: false,
@@ -794,12 +797,18 @@ impl ApplicationHandler<UserEvent> for Application {
                 let window_entity = window.entity;
                 self.cx.emit_window_event(window_entity, WindowEvent::WindowClose);
             }
-            winit::event::WindowEvent::DroppedFile(path) => {
-                self.cx.emit_window_event(window.entity, WindowEvent::Drop(DropData::File(path)));
+            winit::event::WindowEvent::HoveredFile(path) => {
+                let pending = &mut self.pending_file_drags;
+                queue_file_drag(pending, window.entity, FileDragPhase::Enter, Some(path));
             }
-
-            winit::event::WindowEvent::HoveredFile(_) => {}
-            winit::event::WindowEvent::HoveredFileCancelled => {}
+            winit::event::WindowEvent::HoveredFileCancelled => {
+                let pending = &mut self.pending_file_drags;
+                queue_file_drag(pending, window.entity, FileDragPhase::Leave, None);
+            }
+            winit::event::WindowEvent::DroppedFile(path) => {
+                let pending = &mut self.pending_file_drags;
+                queue_file_drag(pending, window.entity, FileDragPhase::Drop, Some(path));
+            }
             winit::event::WindowEvent::Focused(is_focused) => {
                 self.cx.emit_window_event(window.entity, WindowEvent::WindowFocused(is_focused));
 
@@ -977,6 +986,8 @@ impl ApplicationHandler<UserEvent> for Application {
         let update_scope = vizia_core::profiling::scope("update");
 
         Runtime::drain_pending_work();
+
+        send_file_drags(&mut self.cx, &mut self.pending_file_drags);
 
         self.event_manager.flush_events(self.cx.context(), |_| {});
 
@@ -1285,9 +1296,36 @@ fn resized_bounds(
     resize(size).then_some((size.width as f32, size.height as f32))
 }
 
+/// Queues a file drag from the OS for its window.
+///
+/// winit 0.30 sends each dragged file as its own event, with no position, so the files a window
+/// gets in a row for the same phase are grouped into one drag until the next pass of the event loop.
+fn queue_file_drag(
+    pending: &mut Vec<(Entity, FileDragEvent)>,
+    window: Entity,
+    phase: FileDragPhase,
+    path: Option<PathBuf>,
+) {
+    match pending.iter_mut().rev().find(|(entity, _)| *entity == window) {
+        Some((_, last)) if last.phase == phase && path.is_some() => last.files.extend(path),
+        _ => {
+            let files = path.into_iter().collect();
+            pending.push((window, FileDragEvent { phase, files, position: None }));
+        }
+    }
+}
+
+/// Sends the file drags queued since the last pass of the event loop to their windows, in order.
+fn send_file_drags(cx: &mut BackendContext, pending: &mut Vec<(Entity, FileDragEvent)>) {
+    for (window, drag) in pending.drain(..) {
+        cx.emit_window_event(window, drag);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{cell::RefCell, rc::Rc};
     use winit::dpi::PhysicalSize;
 
     fn resized_bounds_through_targets(size: PhysicalSize<u32>) -> Option<(f32, f32)> {
@@ -1310,6 +1348,74 @@ mod tests {
         assert_eq!(
             resized_bounds_through_targets(PhysicalSize::new(2320, 1480)),
             Some((2320.0, 1480.0))
+        );
+    }
+
+    #[test]
+    fn file_drags_are_grouped_per_window_for_each_pass() {
+        use FileDragPhase::{Drop as Dropped, Enter, Leave};
+
+        let root = Entity::root();
+        let mut cx = BackendContext::new(Context::default());
+        let other = Element::new(cx.context()).entity();
+        for window in [root, other] {
+            cx.context().tree.set_window(window, true);
+            cx.context().windows.insert(window, WindowState::default());
+        }
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let log = received.clone();
+        cx.context().add_global_listener(move |_, event| {
+            event.map(|window_event: &WindowEvent, meta| match window_event {
+                WindowEvent::FileDrag(drag) => {
+                    log.borrow_mut().push((meta.target, drag.phase, drag.files.clone()))
+                }
+                WindowEvent::Drop(data) => log.borrow_mut().push((
+                    meta.target,
+                    Dropped,
+                    match data {
+                        DropData::Files(files) => files.clone(),
+                        DropData::File(file) => vec![file.clone()],
+                        _ => Vec::new(),
+                    },
+                )),
+                _ => {}
+            });
+        });
+        let path = |name: &str| Some(PathBuf::from(name));
+        let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let mut pending = Vec::new();
+
+        // The files of each window arrive one at a time.
+        for (window, phase, file) in [
+            (root, Enter, path("a.txt")),
+            (root, Enter, path("b.txt")),
+            (other, Enter, path("x.txt")),
+            (root, Enter, path("c.txt")),
+            (other, Leave, None),
+            (other, Enter, path("y.txt")),
+        ] {
+            queue_file_drag(&mut pending, window, phase, file);
+        }
+        send_file_drags(&mut cx, &mut pending);
+        // The drop comes in a later pass.
+        for file in ["a.txt", "b.txt", "c.txt"] {
+            queue_file_drag(&mut pending, root, Dropped, path(file));
+        }
+        send_file_drags(&mut cx, &mut pending);
+        EventManager::new().flush_events(cx.context(), |_| {});
+
+        assert!(pending.is_empty());
+        assert_eq!(
+            *received.borrow(),
+            [
+                (root, Enter, paths(&["a.txt", "b.txt", "c.txt"])),
+                (other, Enter, paths(&["x.txt"])),
+                (other, Leave, paths(&["x.txt"])),
+                (other, Enter, paths(&["y.txt"])),
+                (root, Dropped, paths(&["a.txt", "b.txt", "c.txt"])),
+                (root, Dropped, paths(&["a.txt", "b.txt", "c.txt"])),
+                (root, Leave, paths(&["a.txt", "b.txt", "c.txt"])),
+            ]
         );
     }
 }

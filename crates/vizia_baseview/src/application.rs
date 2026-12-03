@@ -529,25 +529,14 @@ impl ApplicationRunner {
                     self.cx.emit_origin(WindowEvent::MouseLeave);
                 }
 
-                baseview::MouseEvent::DragDropped { modifiers, data, .. } => {
+                baseview::MouseEvent::DragEntered { modifiers, .. }
+                | baseview::MouseEvent::DragMoved { modifiers, .. }
+                | baseview::MouseEvent::DragDropped { modifiers, .. } => {
                     update_modifiers(modifiers);
-
-                    if let baseview::DropData::Files(files) = data {
-                        for file in files {
-                            // Try mimic vizia winit drop handling
-                            self.cx.emit_window_event(
-                                Entity::root(),
-                                WindowEvent::Drop(DropData::File(file)),
-                            );
-                        }
-                    }
+                    handle_file_drag(&mut self.cx, event);
                 }
 
-                // Vizia winit discard HoveredFile | HoveredFileCancelled
-                // so we mirror the behavior on baseview.
-                baseview::MouseEvent::DragEntered { .. }
-                | baseview::MouseEvent::DragLeft
-                | baseview::MouseEvent::DragMoved { .. } => {}
+                baseview::MouseEvent::DragLeft => handle_file_drag(&mut self.cx, event),
 
                 _ => {}
             },
@@ -757,6 +746,50 @@ fn handle_window_event(cx: &mut BackendContext, event: baseview::WindowEvent) {
     }
 }
 
+/// Sends a file drag from the OS to the window. baseview gives the paths and the position on
+/// enter, move and drop, but not on leave, so core fills those in from what came before.
+fn handle_file_drag(cx: &mut BackendContext, event: baseview::MouseEvent) {
+    let (phase, position, data) = match event {
+        baseview::MouseEvent::DragEntered { position, data, .. } => {
+            (FileDragPhase::Enter, position, data)
+        }
+        baseview::MouseEvent::DragMoved { position, data, .. } => {
+            (FileDragPhase::Move, position, data)
+        }
+        baseview::MouseEvent::DragDropped { position, data, .. } => {
+            (FileDragPhase::Drop, position, data)
+        }
+        baseview::MouseEvent::DragLeft => {
+            let leave =
+                FileDragEvent { phase: FileDragPhase::Leave, files: Vec::new(), position: None };
+            cx.emit_window_event(Entity::root(), leave);
+            return;
+        }
+        _ => return,
+    };
+
+    match data {
+        baseview::DropData::Files(files) if !files.is_empty() => {
+            // On macOS, baseview 0.4.2 reports drag positions in window coordinates from the
+            // bottom left rather than the view's top left like `CursorMoved`, so y comes out
+            // flipped (and offset in a parented view). RustAudio/baseview#371 fixes this in
+            // baseview. Once vizia uses a baseview release that includes it, drag positions
+            // match `CursorMoved` and this note can go.
+            let position = Some((position.x as f32, position.y as f32));
+            cx.emit_window_event(Entity::root(), FileDragEvent { phase, files, position });
+        }
+
+        // A drop without any files still ends the drag.
+        _ if phase == FileDragPhase::Drop => {
+            let leave =
+                FileDragEvent { phase: FileDragPhase::Leave, files: Vec::new(), position: None };
+            cx.emit_window_event(Entity::root(), leave);
+        }
+
+        _ => {}
+    }
+}
+
 fn translate_mouse_button(button: baseview::MouseButton) -> MouseButton {
     match button {
         baseview::MouseButton::Left => MouseButton::Left,
@@ -843,6 +876,68 @@ mod tests {
         assert_eq!(
             *received.borrow(),
             [(true, root, root), (false, root, root), (true, root, root)]
+        );
+    }
+
+    #[test]
+    fn file_drags_reach_the_window_with_their_paths_and_position() {
+        use FileDragPhase::{Drop as Dropped, Enter, Leave, Move};
+        use std::path::PathBuf;
+
+        let root = Entity::root();
+        let mut cx = BackendContext::new(Context::default());
+        cx.context().windows.insert(root, WindowState::default());
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let log = received.clone();
+        cx.context().add_global_listener(move |_, event| {
+            event.map(|window_event: &WindowEvent, meta| match window_event {
+                WindowEvent::FileDrag(drag) => log.borrow_mut().push((meta.target, drag.clone())),
+                WindowEvent::Drop(DropData::Files(files)) => log.borrow_mut().push((
+                    meta.target,
+                    FileDragEvent { phase: Dropped, files: files.clone(), position: None },
+                )),
+                _ => {}
+            });
+        });
+
+        let files = ["one.txt", "two.txt", "three.txt"].map(PathBuf::from).to_vec();
+        let data = || baseview::DropData::Files(files.clone());
+        let at = |x| baseview::dpi::PhysicalPosition::new(x, 20.0);
+        let modifiers = vizia_input::KeyboardModifiers::empty();
+        for event in [
+            baseview::MouseEvent::DragEntered { position: at(10.0), modifiers, data: data() },
+            baseview::MouseEvent::DragMoved { position: at(12.0), modifiers, data: data() },
+            baseview::MouseEvent::DragLeft,
+            baseview::MouseEvent::DragEntered { position: at(14.0), modifiers, data: data() },
+            baseview::MouseEvent::DragDropped { position: at(16.0), modifiers, data: data() },
+            // A drop without any files still ends the drag.
+            baseview::MouseEvent::DragEntered { position: at(18.0), modifiers, data: data() },
+            baseview::MouseEvent::DragDropped {
+                position: at(20.0),
+                modifiers,
+                data: baseview::DropData::None,
+            },
+        ] {
+            handle_file_drag(&mut cx, event);
+        }
+        EventManager::new().flush_events(cx.context(), |_| {});
+
+        let drag = |phase, position| FileDragEvent { phase, files: files.clone(), position };
+        let at = |x| Some((x, 20.0));
+        assert_eq!(
+            *received.borrow(),
+            [
+                (root, drag(Enter, at(10.0))),
+                (root, drag(Move, at(12.0))),
+                (root, drag(Leave, at(12.0))),
+                (root, drag(Enter, at(14.0))),
+                (root, drag(Dropped, at(16.0))),
+                // The three paths arrive as one drop.
+                (root, drag(Dropped, None)),
+                (root, drag(Leave, at(16.0))),
+                (root, drag(Enter, at(18.0))),
+                (root, drag(Leave, at(18.0))),
+            ]
         );
     }
 

@@ -20,40 +20,8 @@ pub(crate) struct HoverTracking {
 pub fn hover_system(cx: &mut Context, window_entity: Entity) {
     let _scope = crate::profiling::scope("hover_system");
     cx.current = window_entity;
-
-    // Cached subtree draw bounds are only up to date once the draw system has processed every
-    // pending redraw, so only use them to skip subtrees away from the cursor when nothing is
-    // pending.
-    let prune = cx.windows.get(&window_entity).is_some_and(|window| window.redraw_list.is_empty());
-
-    // Views are visited in the stacking order they are drawn in, so the last view hit is the
-    // topmost one painted.
-    let mut heaps = ZHeaps::default();
-    let mut order = ZOrder::default();
-    let mut queue = ZQueue::new(&mut heaps, &mut order);
-    let pointer_events: bool =
-        cx.style.pointer_events.get(window_entity).copied().unwrap_or_default().into();
-    queue.defer_raised(
-        0,
-        window_entity,
-        HoverParent { pointer_events, transform: Matrix::new_identity(), clip: None },
-    );
-    let mut hovered = window_entity;
-    let mut over = Vec::new();
-    while let Some(zentity) = queue.pop(true) {
-        cx.with_current(zentity.entity, |cx| {
-            hover_entity(
-                &mut EventContext::new(cx),
-                zentity.index,
-                false,
-                &zentity.state,
-                prune,
-                &mut queue,
-                &mut hovered,
-                &mut over,
-            );
-        });
-    }
+    let position = (cx.mouse.cursor_x, cx.mouse.cursor_y);
+    let HoverHit { target: hovered, over, .. } = hit_test(cx, window_entity, position, true);
 
     let previous = cx.hover_tracking.remove(&window_entity).unwrap_or_default();
 
@@ -117,6 +85,67 @@ pub fn hover_system(cx: &mut Context, window_entity: Entity) {
     }
 }
 
+/// Finds the view under a file drag from the OS, the same way the hover system finds the view
+/// under the cursor, without changing the hover state of the mouse.
+pub(crate) fn file_drag_target(
+    cx: &mut Context,
+    window_entity: Entity,
+    position: (f32, f32),
+) -> Entity {
+    hit_test(cx, window_entity, position, false).target
+}
+
+struct HoverHit {
+    position: (f32, f32),
+    /// The topmost view hit.
+    target: Entity,
+    /// The views the position is within, when updating mouse hover.
+    over: Vec<Entity>,
+    /// Whether to update the `OVER` and `HOVER` pseudo-classes of the views visited.
+    update_mouse_hover: bool,
+}
+
+fn hit_test(
+    cx: &mut Context,
+    window_entity: Entity,
+    position: (f32, f32),
+    update_mouse_hover: bool,
+) -> HoverHit {
+    // Cached subtree draw bounds are only up to date once the draw system has processed every
+    // pending redraw, so only use them to skip subtrees away from the cursor when nothing is
+    // pending.
+    let prune = cx.windows.get(&window_entity).is_some_and(|window| window.redraw_list.is_empty());
+
+    // Views are visited in the stacking order they are drawn in, so the last view hit is the
+    // topmost one painted.
+    let mut heaps = ZHeaps::default();
+    let mut order = ZOrder::default();
+    let mut queue = ZQueue::new(&mut heaps, &mut order);
+    let pointer_events: bool =
+        cx.style.pointer_events.get(window_entity).copied().unwrap_or_default().into();
+    queue.defer_raised(
+        0,
+        window_entity,
+        HoverParent { pointer_events, transform: Matrix::new_identity(), clip: None },
+    );
+    let mut hit =
+        HoverHit { position, target: window_entity, over: Vec::new(), update_mouse_hover };
+    while let Some(zentity) = queue.pop(true) {
+        cx.with_current(zentity.entity, |cx| {
+            hover_entity(
+                &mut EventContext::new(cx),
+                zentity.index,
+                false,
+                &zentity.state,
+                prune,
+                &mut queue,
+                &mut hit,
+            );
+        });
+    }
+    hit
+}
+
 #[allow(clippy::too_many_arguments)]
 fn hover_entity(
     cx: &mut EventContext,
@@ -125,8 +154,7 @@ fn hover_entity(
     parent: &HoverParent,
     prune: bool,
     queue: &mut ZQueue<'_, HoverParent>,
-    hovered: &mut Entity,
-    over: &mut Vec<Entity>,
+    hit: &mut HoverHit,
 ) {
     // Skip if non-hoverable (will skip any descendants)
     let hoverable = cx
@@ -151,12 +179,17 @@ fn hover_entity(
     // Disabled views (and their descendants through inherited disabled state) should never
     // become hover targets.
     if cx.style.disabled.get(cx.current).copied().unwrap_or_default() {
-        cx.set_pseudo_class(cx.current, PseudoClassFlags::HOVER | PseudoClassFlags::OVER, false);
+        if hit.update_mouse_hover {
+            cx.set_pseudo_class(
+                cx.current,
+                PseudoClassFlags::HOVER | PseudoClassFlags::OVER,
+                false,
+            );
+        }
         return;
     }
 
-    let cursor_x = cx.mouse.cursor_x;
-    let cursor_y = cx.mouse.cursor_y;
+    let (cursor_x, cursor_y) = hit.position;
 
     if cursor_x < 0.0 || cursor_y < 0.0 {
         return;
@@ -217,11 +250,15 @@ fn hover_entity(
     if pointer_events {
         let is_over = tx >= b.left() && tx < b.right() && ty >= b.top() && ty < b.bottom();
         if is_over {
-            *hovered = cx.current;
-            over.push(cx.current);
+            hit.target = cx.current;
         }
 
-        cx.set_pseudo_class(cx.current, PseudoClassFlags::OVER, is_over);
+        if hit.update_mouse_hover {
+            if is_over {
+                hit.over.push(cx.current);
+            }
+            cx.set_pseudo_class(cx.current, PseudoClassFlags::OVER, is_over);
+        }
     }
 
     let current = cx.current;
@@ -246,8 +283,7 @@ fn hover_entity(
             &child_parent,
             prune,
             &mut child_queue,
-            hovered,
-            over,
+            hit,
         );
     }
 
@@ -261,8 +297,7 @@ fn hover_entity(
                 &zentity.state,
                 prune,
                 &mut child_queue,
-                hovered,
-                over,
+                hit,
             );
         }
     }
