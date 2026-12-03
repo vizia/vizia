@@ -23,7 +23,7 @@ use crate::text::TextContext;
 #[cfg(feature = "clipboard")]
 use copypasta::ClipboardProvider;
 
-use super::{LocalizationContext, ModelData};
+use super::{LocalizationContext, ModelData, inherited_focus_visibility};
 
 type Views = HashMap<Entity, Box<dyn ViewHandler>>;
 type Models = HashMap<Entity, HashMap<TypeId, Box<dyn ModelData>>>;
@@ -65,6 +65,7 @@ pub struct EventContext<'a> {
     entity_manager: &'a IdManager<Entity>,
     pub(crate) captured: &'a mut Entity,
     pub(crate) focused: &'a mut Entity,
+    focus_visible_before_window_blur: &'a bool,
     pub(crate) hovered: &'a Entity,
     pub(crate) triggered: &'a mut Entity,
     pub(crate) style: &'a mut Style,
@@ -110,6 +111,7 @@ impl<'a> EventContext<'a> {
             entity_manager: &cx.entity_manager,
             captured: &mut cx.captured,
             focused: &mut cx.focused,
+            focus_visible_before_window_blur: &cx.focus_visible_before_window_blur,
             hovered: &cx.hovered,
             triggered: &mut cx.triggered,
             entity_identifiers: &cx.entity_identifiers,
@@ -149,6 +151,7 @@ impl<'a> EventContext<'a> {
             entity_manager: &cx.entity_manager,
             captured: &mut cx.captured,
             focused: &mut cx.focused,
+            focus_visible_before_window_blur: &cx.focus_visible_before_window_blur,
             hovered: &cx.hovered,
             triggered: &mut cx.triggered,
             entity_identifiers: &cx.entity_identifiers,
@@ -572,13 +575,11 @@ impl<'a> EventContext<'a> {
     ///
     /// Focused elements receive keyboard input events and can be selected with the `:focus` CSS pseudo-class selector.
     pub fn focus(&mut self) {
-        let focused = self.focused();
-        let old_focus_visible = self
-            .style
-            .pseudo_classes
-            .get_mut(focused)
-            .filter(|class| class.contains(PseudoClassFlags::FOCUS_VISIBLE))
-            .is_some();
+        let old_focus_visible = inherited_focus_visibility(
+            self.style,
+            *self.focused,
+            *self.focus_visible_before_window_blur,
+        );
         self.focus_with_visibility(old_focus_visible)
     }
 

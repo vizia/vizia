@@ -777,11 +777,25 @@ fn internal_state_updates(cx: &mut Context, window_event: &WindowEvent, meta: &m
             meta.target = cx.focused;
         }
         WindowEvent::WindowFocused(is_focused) => {
+            let focused = cx.focused;
+            let has = |cx: &Context, flag| {
+                cx.style.pseudo_classes.get(focused).is_some_and(|classes| classes.contains(flag))
+            };
             if *is_focused {
-                cx.set_focus_pseudo_classes(cx.focused, true, true);
+                // A view focused while the window was unfocused already has the visibility it
+                // was focused with.
+                if !has(cx, PseudoClassFlags::FOCUS) {
+                    let focus_visible = cx.focus_visible_before_window_blur;
+                    cx.set_focus_pseudo_classes(focused, true, focus_visible);
+                }
+                cx.style.needs_access_update(cx.focused);
                 cx.needs_restyle(cx.focused);
                 cx.needs_redraw(cx.focused);
             } else {
+                // A repeated loss finds the classes already cleared, so keep what the first saw.
+                if has(cx, PseudoClassFlags::FOCUS) {
+                    cx.focus_visible_before_window_blur = has(cx, PseudoClassFlags::FOCUS_VISIBLE);
+                }
                 cx.set_focus_pseudo_classes(cx.focused, false, true);
                 cx.needs_restyle(cx.focused);
 
@@ -1221,5 +1235,141 @@ mod tests {
         dispatch(&mut cx, WindowEvent::MouseLeave);
         assert_eq!(open_tooltips(&cx), [focused], "only the hover tooltip should close");
         assert_eq!(cx.focused(), focused);
+    }
+
+    /// Whether a view has `:focus` and `:focus-visible`, and whether its parent has `:focus-within`.
+    fn focus_state(cx: &BackendContext, view: Entity) -> (bool, bool, bool) {
+        let has = |entity, flag| {
+            cx.0.style.pseudo_classes.get(entity).is_some_and(|classes| classes.contains(flag))
+        };
+        let parent = cx.0.tree.get_parent(view).unwrap();
+        (
+            has(view, PseudoClassFlags::FOCUS),
+            has(view, PseudoClassFlags::FOCUS_VISIBLE),
+            has(parent, PseudoClassFlags::FOCUS_WITHIN),
+        )
+    }
+
+    fn focus(cx: &mut BackendContext, view: Entity, focus_visible: bool) {
+        EventContext::new_with_current(&mut cx.0, view).focus_with_visibility(focus_visible);
+        EventManager::new().flush_events(&mut cx.0, |_| {});
+    }
+
+    /// Two focusable views in a container, with the first focused the way a click (no ring) or a
+    /// tab (ring) would focus it.
+    fn focused_view(focus_visible: bool) -> (BackendContext, Entity, Entity) {
+        let mut cx = BackendContext::new(Context::new());
+        cx.0.windows.insert(Entity::root(), Default::default());
+        let parent = Element::new(&mut cx.0).entity();
+        let (view, other) = cx.0.with_current(parent, |cx| {
+            (Element::new(cx).focusable(true).entity(), Element::new(cx).focusable(true).entity())
+        });
+        focus(&mut cx, view, focus_visible);
+        (cx, view, other)
+    }
+
+    #[test]
+    fn mouse_focused_view_gets_no_ring_when_the_window_gets_focus_back() {
+        let (mut cx, view, _) = focused_view(false);
+        assert_eq!(focus_state(&cx, view), (true, false, true));
+
+        dispatch(&mut cx, WindowEvent::WindowFocused(false));
+        assert_eq!(focus_state(&cx, view), (false, false, false));
+
+        cx.0.style.reaccess.clear();
+        dispatch(&mut cx, WindowEvent::WindowFocused(true));
+        assert_eq!(focus_state(&cx, view), (true, false, true));
+        assert!(cx.0.style.reaccess.contains(&view), "screen readers should hear focus is back");
+    }
+
+    #[test]
+    fn keyboard_focused_view_gets_its_ring_back_when_the_window_gets_focus_back() {
+        let (mut cx, view, _) = focused_view(true);
+        assert_eq!(focus_state(&cx, view), (true, true, true));
+
+        dispatch(&mut cx, WindowEvent::WindowFocused(false));
+        assert_eq!(focus_state(&cx, view), (false, false, false));
+
+        dispatch(&mut cx, WindowEvent::WindowFocused(true));
+        assert_eq!(focus_state(&cx, view), (true, true, true));
+    }
+
+    #[test]
+    fn repeated_window_focus_loss_still_restores_the_ring() {
+        let (mut cx, view, _) = focused_view(true);
+
+        dispatch(&mut cx, WindowEvent::WindowFocused(false));
+        dispatch(&mut cx, WindowEvent::WindowFocused(false));
+        dispatch(&mut cx, WindowEvent::WindowFocused(true));
+        assert_eq!(focus_state(&cx, view), (true, true, true));
+    }
+
+    #[test]
+    fn focus_moved_while_the_window_is_unfocused_keeps_its_own_visibility() {
+        let (mut cx, view, other) = focused_view(true);
+
+        dispatch(&mut cx, WindowEvent::WindowFocused(false));
+        focus(&mut cx, other, false);
+        cx.0.style.reaccess.clear();
+        dispatch(&mut cx, WindowEvent::WindowFocused(true));
+        assert_eq!(cx.focused(), other);
+        assert_eq!(focus_state(&cx, other), (true, false, true));
+        assert_eq!(focus_state(&cx, view), (false, false, true));
+        assert!(cx.0.style.reaccess.contains(&other), "screen readers should hear focus is back");
+    }
+
+    /// Focuses a view with the visibility the focus already had, through the event context the
+    /// way views do or through the context.
+    fn focus_keeping_visibility(cx: &mut BackendContext, view: Entity, from_event_context: bool) {
+        if from_event_context {
+            EventContext::new_with_current(&mut cx.0, view).focus();
+        } else {
+            cx.0.with_current(view, |cx| cx.focus());
+        }
+        EventManager::new().flush_events(&mut cx.0, |_| {});
+    }
+
+    #[test]
+    fn view_focused_while_the_window_is_unfocused_gets_the_keyboard_ring_back() {
+        for from_event_context in [true, false] {
+            let (mut cx, _, other) = focused_view(true);
+
+            dispatch(&mut cx, WindowEvent::WindowFocused(false));
+            focus_keeping_visibility(&mut cx, other, from_event_context);
+            dispatch(&mut cx, WindowEvent::WindowFocused(true));
+            assert_eq!(cx.focused(), other);
+            assert_eq!(focus_state(&cx, other), (true, true, true), "{from_event_context}");
+        }
+    }
+
+    #[test]
+    fn view_focused_while_the_window_is_unfocused_gets_no_ring_after_a_mouse_focus() {
+        for from_event_context in [true, false] {
+            let (mut cx, _, other) = focused_view(false);
+
+            dispatch(&mut cx, WindowEvent::WindowFocused(false));
+            focus_keeping_visibility(&mut cx, other, from_event_context);
+            dispatch(&mut cx, WindowEvent::WindowFocused(true));
+            assert_eq!(cx.focused(), other);
+            assert_eq!(focus_state(&cx, other), (true, false, true), "{from_event_context}");
+        }
+    }
+
+    #[test]
+    fn focus_falling_back_to_the_window_while_unfocused_keeps_the_keyboard_ring() {
+        let mut cx = BackendContext::new(Context::new());
+        cx.0.windows.insert(Entity::root(), Default::default());
+        let window = Element::new(&mut cx.0).entity();
+        cx.0.tree.set_window(window, true);
+        cx.0.windows.insert(window, Default::default());
+        let view = cx.0.with_current(window, |cx| Element::new(cx).focusable(true).entity());
+        focus(&mut cx, view, true);
+
+        dispatch(&mut cx, WindowEvent::WindowFocused(false));
+        cx.0.remove(view);
+        dispatch(&mut cx, WindowEvent::WindowFocused(true));
+        assert_eq!(cx.focused(), window);
+        let (focus, focus_visible, _) = focus_state(&cx, window);
+        assert_eq!((focus, focus_visible), (true, true));
     }
 }
