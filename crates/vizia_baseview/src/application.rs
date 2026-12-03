@@ -589,13 +589,7 @@ impl ApplicationRunner {
                     }
                 }
             }
-            baseview::Event::Window(event) => match event {
-                baseview::WindowEvent::Focused => self.cx.needs_refresh(Entity::root()),
-                baseview::WindowEvent::WillClose => {
-                    self.cx.send_event(Event::new(WindowEvent::WindowClose));
-                }
-                _ => {}
-            },
+            baseview::Event::Window(event) => handle_window_event(&mut self.cx, event),
             _ => {}
         }
 
@@ -745,6 +739,24 @@ pub fn requests_exit(
     }
 }
 
+fn handle_window_event(cx: &mut BackendContext, event: baseview::WindowEvent) {
+    match event {
+        // Sent to the window the same way as the winit backend, so views hear about it whichever
+        // view is current.
+        baseview::WindowEvent::Focused => {
+            cx.needs_refresh(Entity::root());
+            cx.emit_window_event(Entity::root(), WindowEvent::WindowFocused(true));
+        }
+        baseview::WindowEvent::Unfocused => {
+            cx.emit_window_event(Entity::root(), WindowEvent::WindowFocused(false));
+        }
+        baseview::WindowEvent::WillClose => {
+            cx.send_event(Event::new(WindowEvent::WindowClose));
+        }
+        _ => {}
+    }
+}
+
 fn translate_mouse_button(button: baseview::MouseButton) -> MouseButton {
     match button {
         baseview::MouseButton::Left => MouseButton::Left,
@@ -800,6 +812,39 @@ fn translate_mouse_cursor(icon: CursorIcon) -> baseview::MouseCursor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn window_focus_changes_reach_the_root_in_order() {
+        let mut cx = BackendContext::new(Context::default());
+        let child = Element::new(cx.context()).entity();
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let log = received.clone();
+        cx.context().add_global_listener(move |_, event| {
+            event.map(|window_event: &WindowEvent, meta| {
+                if let WindowEvent::WindowFocused(focused) = window_event {
+                    log.borrow_mut().push((*focused, meta.origin, meta.target));
+                }
+            });
+        });
+
+        // The events go to the window, not whichever view happens to be current.
+        cx.set_current(child);
+        for event in [
+            baseview::WindowEvent::Focused,
+            baseview::WindowEvent::Unfocused,
+            baseview::WindowEvent::Focused,
+        ] {
+            handle_window_event(&mut cx, event);
+        }
+        EventManager::new().flush_events(cx.context(), |_| {});
+
+        let root = Entity::root();
+        assert_eq!(
+            *received.borrow(),
+            [(true, root, root), (false, root, root), (true, root, root)]
+        );
+    }
 
     #[test]
     fn size_limit_builders_set_the_window_description() {
