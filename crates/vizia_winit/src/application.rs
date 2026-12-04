@@ -134,7 +134,7 @@ pub struct Application {
     windows: HashMap<WindowId, WinState>,
     window_ids: HashMap<Entity, WindowId>,
     /// File drags from the OS received since the last pass of the event loop.
-    pending_file_drags: Vec<(Entity, FileDragEvent)>,
+    pending_file_drags: Vec<PendingFileDrag>,
     custom_cursors: Arc<HashMap<CursorIcon, CustomCursor>>,
     exit_when_no_windows: bool,
     had_windows: bool,
@@ -798,16 +798,25 @@ impl ApplicationHandler<UserEvent> for Application {
                 self.cx.emit_window_event(window_entity, WindowEvent::WindowClose);
             }
             winit::event::WindowEvent::HoveredFile(path) => {
+                let modifiers = *self.cx.modifiers();
                 let pending = &mut self.pending_file_drags;
-                queue_file_drag(pending, window.entity, FileDragPhase::Enter, Some(path));
+                queue_file_drag(
+                    pending,
+                    window.entity,
+                    FileDragPhase::Enter,
+                    Some(path),
+                    modifiers,
+                );
             }
             winit::event::WindowEvent::HoveredFileCancelled => {
+                let modifiers = *self.cx.modifiers();
                 let pending = &mut self.pending_file_drags;
-                queue_file_drag(pending, window.entity, FileDragPhase::Leave, None);
+                queue_file_drag(pending, window.entity, FileDragPhase::Leave, None, modifiers);
             }
             winit::event::WindowEvent::DroppedFile(path) => {
+                let modifiers = *self.cx.modifiers();
                 let pending = &mut self.pending_file_drags;
-                queue_file_drag(pending, window.entity, FileDragPhase::Drop, Some(path));
+                queue_file_drag(pending, window.entity, FileDragPhase::Drop, Some(path), modifiers);
             }
             winit::event::WindowEvent::Focused(is_focused) => {
                 self.cx.emit_window_event(window.entity, WindowEvent::WindowFocused(is_focused));
@@ -1301,24 +1310,38 @@ fn resized_bounds(
 /// winit 0.30 sends each dragged file as its own event, with no position, so the files a window
 /// gets in a row for the same phase are grouped into one drag until the next pass of the event loop.
 fn queue_file_drag(
-    pending: &mut Vec<(Entity, FileDragEvent)>,
+    pending: &mut Vec<PendingFileDrag>,
     window: Entity,
     phase: FileDragPhase,
     path: Option<PathBuf>,
+    modifiers: Modifiers,
 ) {
-    match pending.iter_mut().rev().find(|(entity, _)| *entity == window) {
-        Some((_, last)) if last.phase == phase && path.is_some() => last.files.extend(path),
+    match pending.iter_mut().rev().find(|pending| pending.window == window) {
+        Some(last) if last.drag.phase == phase && path.is_some() => last.drag.files.extend(path),
         _ => {
-            let files = path.into_iter().collect();
-            pending.push((window, FileDragEvent { phase, files, position: None }));
+            let drag = FileDragEvent { phase, files: path.into_iter().collect(), position: None };
+            pending.push(PendingFileDrag { window, drag, modifiers });
         }
     }
 }
 
+/// A file drag from the OS waiting for the end of the event loop pass.
+struct PendingFileDrag {
+    window: Entity,
+    drag: FileDragEvent,
+    /// The modifiers held when the drag's first path arrived. A drag's paths all come from the same
+    /// native event, so they share them.
+    modifiers: Modifiers,
+}
+
 /// Sends the file drags queued since the last pass of the event loop to their windows, in order.
-fn send_file_drags(cx: &mut BackendContext, pending: &mut Vec<(Entity, FileDragEvent)>) {
-    for (window, drag) in pending.drain(..) {
+fn send_file_drags(cx: &mut BackendContext, pending: &mut Vec<PendingFileDrag>) {
+    for PendingFileDrag { window, drag, modifiers } in pending.drain(..) {
+        // Events take the current modifiers when they're sent, so send it with the ones it
+        // arrived with and put the current ones back.
+        let current = std::mem::replace(cx.modifiers(), modifiers);
         cx.emit_window_event(window, drag);
+        *cx.modifiers() = current;
     }
 }
 
@@ -1394,12 +1417,12 @@ mod tests {
             (other, Leave, None),
             (other, Enter, path("y.txt")),
         ] {
-            queue_file_drag(&mut pending, window, phase, file);
+            queue_file_drag(&mut pending, window, phase, file, Modifiers::empty());
         }
         send_file_drags(&mut cx, &mut pending);
         // The drop comes in a later pass.
         for file in ["a.txt", "b.txt", "c.txt"] {
-            queue_file_drag(&mut pending, root, Dropped, path(file));
+            queue_file_drag(&mut pending, root, Dropped, path(file), Modifiers::empty());
         }
         send_file_drags(&mut cx, &mut pending);
         EventManager::new().flush_events(cx.context(), |_| {});
@@ -1417,5 +1440,40 @@ mod tests {
                 (root, Leave, paths(&["a.txt", "b.txt", "c.txt"])),
             ]
         );
+    }
+
+    #[test]
+    fn file_drags_keep_the_modifiers_held_when_they_arrived() {
+        use FileDragPhase::Drop as Dropped;
+
+        let root = Entity::root();
+        let mut cx = BackendContext::new(Context::default());
+        cx.context().windows.insert(root, WindowState::default());
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let log = received.clone();
+        cx.context().add_global_listener(move |cx, event| {
+            event.map(|window_event: &WindowEvent, _| match window_event {
+                WindowEvent::FileDrag(drag) => {
+                    log.borrow_mut().push((format!("{:?}", drag.phase), *cx.modifiers()))
+                }
+                WindowEvent::Drop(_) => log.borrow_mut().push(("on_drop".into(), *cx.modifiers())),
+                _ => {}
+            });
+        });
+
+        // Shift is held as the files are dropped, then released in the same pass. The second path
+        // joins the first's drop, which keeps the modifiers it arrived with.
+        let mut pending = Vec::new();
+        queue_file_drag(&mut pending, root, Dropped, Some("a.txt".into()), Modifiers::SHIFT);
+        queue_file_drag(&mut pending, root, Dropped, Some("b.txt".into()), Modifiers::empty());
+        send_file_drags(&mut cx, &mut pending);
+        EventManager::new().flush_events(cx.context(), |_| {});
+
+        let shift = |phase: &str| (phase.to_string(), Modifiers::SHIFT);
+        assert_eq!(
+            *received.borrow(),
+            [shift("Enter"), shift("Drop"), shift("on_drop"), shift("Leave")]
+        );
+        assert_eq!(*cx.modifiers(), Modifiers::empty());
     }
 }
