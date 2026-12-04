@@ -1309,6 +1309,8 @@ fn resized_bounds(
 ///
 /// winit 0.30 sends each dragged file as its own event, with no position, so the files a window
 /// gets in a row for the same phase are grouped into one drag until the next pass of the event loop.
+/// X11 can send the hovered files again if the pointer moves before winit has read them, so a path
+/// already in the group isn't added twice.
 fn queue_file_drag(
     pending: &mut Vec<PendingFileDrag>,
     window: Entity,
@@ -1317,7 +1319,9 @@ fn queue_file_drag(
     modifiers: Modifiers,
 ) {
     match pending.iter_mut().rev().find(|pending| pending.window == window) {
-        Some(last) if last.drag.phase == phase && path.is_some() => last.drag.files.extend(path),
+        Some(last) if last.drag.phase == phase && path.is_some() => {
+            last.drag.files.extend(path.filter(|path| !last.drag.files.contains(path)));
+        }
         _ => {
             let drag = FileDragEvent { phase, files: path.into_iter().collect(), position: None };
             pending.push(PendingFileDrag { window, drag, modifiers });
@@ -1475,5 +1479,33 @@ mod tests {
             [shift("Enter"), shift("Drop"), shift("on_drop"), shift("Leave")]
         );
         assert_eq!(*cx.modifiers(), Modifiers::empty());
+    }
+
+    #[test]
+    fn hovered_files_repeated_in_one_pass_are_not_doubled() {
+        let root = Entity::root();
+        let mut cx = BackendContext::new(Context::default());
+        cx.context().windows.insert(root, WindowState::default());
+        let received = Rc::new(RefCell::new(Vec::new()));
+        let log = received.clone();
+        cx.context().add_global_listener(move |_, event| {
+            event.map(|window_event: &WindowEvent, _| {
+                if let WindowEvent::FileDrag(drag) = window_event {
+                    log.borrow_mut().push((drag.phase, drag.files.clone()));
+                }
+            });
+        });
+
+        // X11 can send the hovered files again if the pointer moves before winit has read them.
+        let mut pending = Vec::new();
+        for file in ["a.txt", "b.txt", "a.txt", "b.txt"] {
+            let path = Some(PathBuf::from(file));
+            queue_file_drag(&mut pending, root, FileDragPhase::Enter, path, Modifiers::empty());
+        }
+        send_file_drags(&mut cx, &mut pending);
+        EventManager::new().flush_events(cx.context(), |_| {});
+
+        let files = ["a.txt", "b.txt"].map(PathBuf::from).to_vec();
+        assert_eq!(*received.borrow(), [(FileDragPhase::Enter, files)]);
     }
 }
