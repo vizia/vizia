@@ -1194,23 +1194,24 @@ mod tests {
         assert_eq!(targets.take(), []);
     }
 
+    fn tip(cx: &mut Context) -> Handle<'_, Tooltip> {
+        Tooltip::new(cx, |cx| {
+            Label::new(cx, "Tip");
+        })
+    }
+
+    /// The views whose tooltips are open.
+    fn open_tooltips(cx: &BackendContext) -> Vec<Entity> {
+        TreeIterator::full(&cx.0.tree)
+            .filter(|entity| {
+                cx.0.views.get(entity).and_then(|view| view.element()) == Some("tooltip")
+            })
+            .filter_map(|tooltip| cx.0.tree.get_layout_parent(tooltip))
+            .collect()
+    }
+
     #[test]
     fn hover_tooltip_closes_when_the_pointer_leaves_the_window() {
-        fn tip(cx: &mut Context) -> Handle<'_, Tooltip> {
-            Tooltip::new(cx, |cx| {
-                Label::new(cx, "Tip");
-            })
-        }
-
-        let open_tooltips = |cx: &BackendContext| {
-            TreeIterator::full(&cx.0.tree)
-                .filter(|entity| {
-                    cx.0.views.get(entity).and_then(|view| view.element()) == Some("tooltip")
-                })
-                .filter_map(|tooltip| cx.0.tree.get_layout_parent(tooltip))
-                .collect::<Vec<_>>()
-        };
-
         let root = Entity::root();
         let mut cx = BackendContext::new(Context::new());
         cx.0.windows.insert(root, Default::default());
@@ -1235,6 +1236,65 @@ mod tests {
         dispatch(&mut cx, WindowEvent::MouseLeave);
         assert_eq!(open_tooltips(&cx), [focused], "only the hover tooltip should close");
         assert_eq!(cx.focused(), focused);
+    }
+
+    /// A window with three views in a column that can be tabbed to and have tooltips.
+    fn tooltip_views() -> (BackendContext, [Entity; 3]) {
+        let root = Entity::root();
+        let mut cx = BackendContext::new(Context::new());
+        cx.0.windows.insert(root, Default::default());
+        cx.0.add_built_in_styles();
+        let views = [(); 3].map(|_| {
+            Element::new(&mut cx.0)
+                .size(Pixels(30.0))
+                .focusable(true)
+                .navigable(true)
+                .tooltip(tip)
+                .entity()
+        });
+        cx.set_window_size(root, 100.0, 100.0);
+        cx.process_style_updates();
+        cx.process_visual_updates();
+        (cx, views)
+    }
+
+    #[test]
+    fn window_focus_gain_does_not_reopen_the_keyboard_focus_tooltip() {
+        let (mut cx, [view, ..]) = tooltip_views();
+        focus(&mut cx, view, true);
+        assert_eq!(open_tooltips(&cx), [view]);
+
+        dispatch(&mut cx, WindowEvent::WindowFocused(false));
+        assert_eq!(open_tooltips(&cx), []);
+
+        dispatch(&mut cx, WindowEvent::WindowFocused(true));
+        assert_eq!(cx.focused(), view);
+        assert_eq!(open_tooltips(&cx), []);
+    }
+
+    #[test]
+    fn tab_still_shows_the_tooltip_after_window_focus_comes_back() {
+        let (mut cx, [view, next, _]) = tooltip_views();
+        focus(&mut cx, view, true);
+        dispatch(&mut cx, WindowEvent::WindowFocused(false));
+        dispatch(&mut cx, WindowEvent::WindowFocused(true));
+
+        dispatch(&mut cx, WindowEvent::KeyDown(Code::Tab, None));
+        assert_eq!(cx.focused(), next);
+        assert_eq!(open_tooltips(&cx), [next]);
+    }
+
+    #[test]
+    fn hover_still_shows_the_tooltip_after_window_focus_comes_back() {
+        let (mut cx, [view, _, hovered]) = tooltip_views();
+        focus(&mut cx, view, true);
+        dispatch(&mut cx, WindowEvent::WindowFocused(false));
+        dispatch(&mut cx, WindowEvent::WindowFocused(true));
+
+        dispatch(&mut cx, WindowEvent::MouseEnter);
+        dispatch(&mut cx, WindowEvent::MouseMove(10.0, 70.0));
+        assert_eq!(cx.0.hovered, hovered);
+        assert_eq!(open_tooltips(&cx), [hovered]);
     }
 
     /// Whether a view has `:focus` and `:focus-visible`, and whether its parent has `:focus-within`.
