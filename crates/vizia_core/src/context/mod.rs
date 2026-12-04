@@ -176,6 +176,8 @@ pub struct Context {
     /// The entities whose hover state was set by the hover system, per window.
     pub(crate) hover_tracking: HashMap<Entity, crate::systems::hover::HoverTracking>,
     pub(crate) drag_hovered: Entity,
+    /// The view each window's file drag from the OS last entered.
+    pub(crate) file_drag_hover: HashMap<Entity, crate::events::event_manager::FileDragHover>,
     pub(crate) focused: Entity,
     pub(crate) focus_stack: Vec<Entity>,
     pub(crate) cursor_icon_locked_by: Option<Entity>,
@@ -262,6 +264,7 @@ impl Context {
             hovered: Entity::root(),
             hover_tracking: HashMap::new(),
             drag_hovered: Entity::null(),
+            file_drag_hover: HashMap::new(),
             focused: Entity::root(),
             focus_stack: Vec::new(),
             cursor_icon_locked_by: None,
@@ -700,6 +703,7 @@ impl Context {
 
             if self.windows.contains_key(entity) {
                 self.windows.remove(entity);
+                self.file_drag_hover.remove(entity);
                 #[cfg(feature = "clipboard")]
                 self.clipboards.remove(entity);
             }

@@ -175,7 +175,6 @@ required-features = ["winit"]
 [[example]]
 name = "dragdrop"
 path = "examples/dragdrop.rs"
-required-features = ["winit"]
 
 [[example]]
 name = "keymap"

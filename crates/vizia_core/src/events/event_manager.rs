@@ -3,11 +3,12 @@ use crate::events::EventMeta;
 use crate::prelude::*;
 #[cfg(debug_assertions)]
 use crate::systems::compute_matched_rules;
-use crate::systems::{binding_system, hover_system};
+use crate::systems::{binding_system, file_drag_target, hover_system};
 use crate::tree::{focus_backward, focus_forward, is_navigatable};
 #[cfg(debug_assertions)]
 use log::debug;
 use std::any::Any;
+use std::path::PathBuf;
 use vizia_storage::LayoutParentIterator;
 #[cfg(debug_assertions)]
 use vizia_storage::ParentIterator;
@@ -52,6 +53,10 @@ impl EventManager {
 
             // Loop over the events in the event queue.
             'events: for event in self.event_queue.iter_mut() {
+                if !resolve_routed_file_drag(cx, event) {
+                    continue 'events;
+                }
+
                 let mut modifier_scope = ModifierScope::new(cx, event.meta.modifiers);
                 let cx = modifier_scope.context();
                 let keyboard_lock_root = keyboard_event_lock_root(cx, event);
@@ -84,6 +89,12 @@ impl EventManager {
                     InternalEvent::UpdateResourceStatus { path, status } => {
                         cx.resource_manager.set_resource_status(path, status);
                     }
+                });
+
+                // Route file drags from the OS, which backends send to their window.
+                event.take(|drag: FileDragEvent, meta| {
+                    route_file_drag(cx, meta.origin, drag);
+                    meta.consume();
                 });
 
                 // Send events to any global listeners.
@@ -874,6 +885,124 @@ fn dispatch_drag_events(cx: &mut Context, x: f32, y: f32) {
     }
 }
 
+/// The view a file drag from the OS last entered in a window, and what the drag last carried.
+pub(crate) struct FileDragHover {
+    /// The entered view followed by its ancestors up to the window.
+    path: Vec<Entity>,
+    files: Vec<PathBuf>,
+    position: Option<(f32, f32)>,
+}
+
+impl FileDragHover {
+    /// Sends a leave to the view the drag entered, or the closest of its ancestors that's still
+    /// alive when the leave is delivered, with the paths and position the drag last had when the
+    /// backend doesn't give them.
+    fn leave(
+        self,
+        cx: &mut Context,
+        window: Entity,
+        files: Vec<PathBuf>,
+        position: Option<(f32, f32)>,
+    ) {
+        let files = if files.is_empty() { self.files } else { files };
+        let position = position.or(self.position);
+        let leave = FileDragEvent { phase: FileDragPhase::Leave, files, position };
+        send_file_drag(cx, window, &self.path, leave);
+    }
+}
+
+fn route_file_drag(cx: &mut Context, window: Entity, drag: FileDragEvent) {
+    let hover = cx.file_drag_hover.remove(&window);
+    if !cx.windows.contains_key(&window) {
+        return;
+    }
+
+    if drag.phase == FileDragPhase::Leave {
+        if let Some(hover) = hover {
+            hover.leave(cx, window, drag.files, drag.position);
+        }
+        return;
+    }
+
+    // With a position the drag goes to the view under it, otherwise to the window.
+    let target = drag.position.map_or(window, |position| file_drag_target(cx, window, position));
+    let path = target
+        .parent_iter(&cx.tree)
+        .take_while(|&entity| entity != window)
+        .chain(std::iter::once(window))
+        .collect::<Vec<_>>();
+
+    // Moving onto another view, including by dropping on it, leaves the old one and enters the
+    // new one.
+    match hover {
+        Some(hover) if hover.path == path => {}
+        hover => {
+            if let Some(hover) = hover {
+                hover.leave(cx, window, Vec::new(), None);
+            }
+            let enter = FileDragEvent { phase: FileDragPhase::Enter, ..drag.clone() };
+            send_file_drag(cx, window, &path, enter);
+        }
+    }
+
+    if drag.phase != FileDragPhase::Enter {
+        send_file_drag(cx, window, &path, drag.clone());
+    }
+
+    let FileDragEvent { phase, files, position } = drag;
+    let hover = FileDragHover { path, files, position };
+    if phase == FileDragPhase::Drop {
+        // A drop clears the hover.
+        hover.leave(cx, window, Vec::new(), None);
+    } else {
+        cx.file_drag_hover.insert(window, hover);
+    }
+}
+
+/// A file drag event on its way to the first view on its path, a view and its ancestors up to the
+/// window, that's still alive when it's delivered.
+struct RoutedFileDrag {
+    path: Vec<Entity>,
+    event: WindowEvent,
+}
+
+/// Unwraps a routed file drag for the first view on its path that's still alive, so a view removed
+/// between routing and delivery doesn't take the event with it. Returns `false` if none are left.
+fn resolve_routed_file_drag(cx: &Context, event: &mut Event) -> bool {
+    if !event.message.as_ref().is_some_and(|message| message.is::<RoutedFileDrag>()) {
+        return true;
+    }
+
+    let routed = event.message.take().and_then(|message| message.downcast::<RoutedFileDrag>().ok());
+    let Some(routed) = routed else {
+        return false;
+    };
+    let Some(&target) = routed.path.iter().find(|&&entity| cx.entity_manager.is_alive(entity))
+    else {
+        return false;
+    };
+
+    event.meta.target = target;
+    event.message = Some(Box::new(routed.event));
+    true
+}
+
+/// Sends a file drag phase along a path, followed by the matching drag and drop event so the drag
+/// and drop modifiers fire for it too.
+fn send_file_drag(cx: &mut Context, window: Entity, path: &[Entity], drag: FileDragEvent) {
+    let followed_by = match drag.phase {
+        FileDragPhase::Enter => Some(WindowEvent::DragEnter),
+        FileDragPhase::Move => drag.position.map(|(x, y)| WindowEvent::DragMove(x, y)),
+        FileDragPhase::Leave => Some(WindowEvent::DragLeave),
+        FileDragPhase::Drop => Some(WindowEvent::Drop(DropData::Files(drag.files.clone()))),
+    };
+
+    for event in std::iter::once(WindowEvent::FileDrag(drag)).chain(followed_by) {
+        let routed = RoutedFileDrag { path: path.to_vec(), event };
+        cx.send_event(Event::new(routed).target(path[0]).origin(window).propagate(Propagation::Up));
+    }
+}
+
 fn mutate_direct_or_up(meta: &mut EventMeta, direct: Entity, up: Entity, root: bool) {
     if direct != Entity::null() {
         meta.target = direct;
@@ -899,7 +1028,9 @@ mod tests {
     use crate::events::{Event, EventManager, Propagation};
     use crate::prelude::*;
     use std::cell::RefCell;
+    use std::path::PathBuf;
     use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
     use vizia_id::GenerationalId;
     use vizia_storage::TreeIterator;
 
@@ -1085,6 +1216,501 @@ mod tests {
             ]
         );
         assert_eq!(*cx.modifiers(), Modifiers::empty());
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum DragSeen {
+        File(FileDragEvent),
+        Enter,
+        Move(f32, f32),
+        Leave,
+        Drop(Vec<PathBuf>),
+        DropEntity(Entity),
+    }
+
+    type DragVisit = (&'static str, Entity, DragSeen);
+
+    /// Records each file drag phase, and the drag and drop event that follows it, that reaches the
+    /// view it's attached to, along with the view the event was sent to.
+    struct DragRecorder(&'static str, Rc<RefCell<Vec<DragVisit>>>);
+
+    impl Model for DragRecorder {
+        fn event(&mut self, _cx: &mut EventContext, event: &mut Event) {
+            event.map(|window_event: &WindowEvent, meta| {
+                let seen = match window_event {
+                    WindowEvent::FileDrag(drag) => DragSeen::File(drag.clone()),
+                    WindowEvent::DragEnter => DragSeen::Enter,
+                    WindowEvent::DragMove(x, y) => DragSeen::Move(*x, *y),
+                    WindowEvent::DragLeave => DragSeen::Leave,
+                    WindowEvent::Drop(DropData::Files(files)) => DragSeen::Drop(files.clone()),
+                    WindowEvent::Drop(DropData::Id(entity)) => DragSeen::DropEntity(*entity),
+                    _ => return,
+                };
+                self.1.borrow_mut().push((self.0, meta.target, seen));
+            });
+        }
+    }
+
+    fn record_drags(
+        cx: &mut BackendContext,
+        views: &[(&'static str, Entity)],
+    ) -> Rc<RefCell<Vec<DragVisit>>> {
+        let visits = Rc::new(RefCell::new(Vec::new()));
+        for &(name, entity) in views {
+            cx.with_current(entity, |cx| {
+                DragRecorder(name, visits.clone()).build(cx);
+            });
+        }
+        visits
+    }
+
+    fn files(names: &[&str]) -> Vec<PathBuf> {
+        names.iter().map(PathBuf::from).collect()
+    }
+
+    fn file_drag(
+        phase: FileDragPhase,
+        files: &[PathBuf],
+        position: Option<(f32, f32)>,
+    ) -> FileDragEvent {
+        FileDragEvent { phase, files: files.to_vec(), position }
+    }
+
+    /// A 100x50 window with two 50x50 views side by side.
+    fn two_drop_zones() -> (BackendContext, Entity, Entity) {
+        let root = Entity::root();
+        let mut cx = BackendContext::new(Context::new());
+        cx.0.windows.insert(root, Default::default());
+        cx.0.add_built_in_styles();
+        let left = Element::new(&mut cx.0)
+            .position_type(PositionType::Absolute)
+            .size(Pixels(50.0))
+            .entity();
+        let right = Element::new(&mut cx.0)
+            .position_type(PositionType::Absolute)
+            .left(Pixels(50.0))
+            .size(Pixels(50.0))
+            .entity();
+        cx.set_window_size(root, 100.0, 50.0);
+        cx.process_style_updates();
+        cx.process_visual_updates();
+        (cx, left, right)
+    }
+
+    fn send_file_drags(cx: &mut BackendContext, window: Entity, drags: Vec<FileDragEvent>) {
+        for drag in drags {
+            cx.emit_window_event(window, drag);
+        }
+        EventManager::new().flush_events(&mut cx.0, |_| {});
+    }
+
+    #[test]
+    fn file_drag_enters_and_leaves_the_views_under_it() {
+        use DragSeen::*;
+        use FileDragPhase::{Drop as Dropped, Enter as Entered, Leave as Left, Move as Moved};
+
+        let (mut cx, left, right) = two_drop_zones();
+        let visits = record_drags(&mut cx, &[("left", left), ("right", right)]);
+        let paths = files(&["one.txt", "two.txt", "three.txt"]);
+        let drag = |phase, x, y| File(file_drag(phase, &paths, Some((x, y))));
+
+        send_file_drags(
+            &mut cx,
+            Entity::root(),
+            vec![
+                file_drag(Entered, &paths, Some((10.0, 20.0))),
+                file_drag(Moved, &paths, Some((20.0, 20.0))),
+                file_drag(Moved, &paths, Some((60.0, 20.0))),
+                // baseview's leave has no paths or position.
+                file_drag(Left, &[], None),
+                file_drag(Entered, &paths, Some((60.0, 20.0))),
+                file_drag(Dropped, &paths, Some((70.0, 20.0))),
+            ],
+        );
+
+        assert_eq!(
+            *visits.borrow(),
+            [
+                ("left", left, drag(Entered, 10.0, 20.0)),
+                ("left", left, Enter),
+                ("left", left, drag(Moved, 20.0, 20.0)),
+                ("left", left, Move(20.0, 20.0)),
+                // Moving onto the other view leaves the first one where the drag last was.
+                ("left", left, drag(Left, 20.0, 20.0)),
+                ("left", left, Leave),
+                ("right", right, drag(Entered, 60.0, 20.0)),
+                ("right", right, Enter),
+                ("right", right, drag(Moved, 60.0, 20.0)),
+                ("right", right, Move(60.0, 20.0)),
+                ("right", right, drag(Left, 60.0, 20.0)),
+                ("right", right, Leave),
+                ("right", right, drag(Entered, 60.0, 20.0)),
+                ("right", right, Enter),
+                // One drop with every path, then the hover is cleared where the drop was.
+                ("right", right, drag(Dropped, 70.0, 20.0)),
+                ("right", right, Drop(paths.clone())),
+                ("right", right, drag(Left, 70.0, 20.0)),
+                ("right", right, Leave),
+            ]
+        );
+
+        // The mouse hover state is left alone.
+        assert_eq!(cx.0.hovered, Entity::root());
+        for view in [left, right] {
+            let over = cx.0.style.pseudo_classes.get(view).copied().unwrap_or_default();
+            assert!(!over.intersects(PseudoClassFlags::OVER | PseudoClassFlags::HOVER));
+        }
+        assert!(cx.0.drop_data.is_none());
+    }
+
+    #[test]
+    fn file_drop_on_another_view_leaves_the_entered_one_first() {
+        use DragSeen::*;
+        use FileDragPhase::{Drop as Dropped, Enter as Entered, Leave as Left};
+
+        let (mut cx, left, right) = two_drop_zones();
+        let visits = record_drags(&mut cx, &[("left", left), ("right", right)]);
+        let paths = files(&["one.txt"]);
+        let drag = |phase, x, y| File(file_drag(phase, &paths, Some((x, y))));
+
+        send_file_drags(
+            &mut cx,
+            Entity::root(),
+            vec![
+                file_drag(Entered, &paths, Some((10.0, 20.0))),
+                file_drag(Dropped, &paths, Some((60.0, 20.0))),
+            ],
+        );
+
+        assert_eq!(
+            *visits.borrow(),
+            [
+                ("left", left, drag(Entered, 10.0, 20.0)),
+                ("left", left, Enter),
+                ("left", left, drag(Left, 10.0, 20.0)),
+                ("left", left, Leave),
+                ("right", right, drag(Entered, 60.0, 20.0)),
+                ("right", right, Enter),
+                ("right", right, drag(Dropped, 60.0, 20.0)),
+                ("right", right, Drop(paths.clone())),
+                ("right", right, drag(Left, 60.0, 20.0)),
+                ("right", right, Leave),
+            ]
+        );
+    }
+
+    #[test]
+    fn mouse_hover_still_marks_the_view_under_the_cursor() {
+        let (mut cx, _, right) = two_drop_zones();
+
+        dispatch(&mut cx, WindowEvent::MouseMove(60.0, 20.0));
+
+        assert_eq!(cx.0.hovered, right);
+        let classes = cx.0.style.pseudo_classes.get(right).copied().unwrap_or_default();
+        assert!(classes.contains(PseudoClassFlags::OVER | PseudoClassFlags::HOVER));
+    }
+
+    /// Two windows under an application root that isn't a window, the way winit sets them up, each
+    /// with a view in it.
+    fn two_windows() -> (BackendContext, [Entity; 2], [Entity; 2]) {
+        let mut cx = BackendContext::new(Context::new());
+        let windows = [(); 2].map(|_| {
+            let window = Element::new(&mut cx.0).entity();
+            cx.0.tree.set_window(window, true);
+            cx.0.windows.insert(window, Default::default());
+            window
+        });
+        let views = windows.map(|window| cx.0.with_current(window, |cx| Element::new(cx).entity()));
+        (cx, windows, views)
+    }
+
+    #[test]
+    fn file_drag_without_a_position_goes_to_its_window_and_up() {
+        use DragSeen::*;
+        use FileDragPhase::{Drop as Dropped, Enter as Entered, Leave as Left};
+
+        let app = Entity::root();
+        let (mut cx, [first, second], [first_view, second_view]) = two_windows();
+        let visits = record_drags(
+            &mut cx,
+            &[
+                ("app", app),
+                ("first", first),
+                ("first view", first_view),
+                ("second", second),
+                ("second view", second_view),
+            ],
+        );
+        let paths = files(&["one.txt", "two.txt", "three.txt"]);
+        let drag = |phase| File(file_drag(phase, &paths, None));
+
+        for (window, drag) in [
+            (first, file_drag(Entered, &paths, None)),
+            (second, file_drag(Entered, &paths, None)),
+            (first, file_drag(Dropped, &paths, None)),
+            (second, file_drag(Left, &[], None)),
+        ] {
+            cx.emit_window_event(window, drag);
+        }
+        EventManager::new().flush_events(&mut cx.0, |_| {});
+
+        // Each window's drag reaches that window and bubbles up to the app, but never reaches
+        // the views in the windows or the other window.
+        assert_eq!(
+            *visits.borrow(),
+            [
+                ("first", first, drag(Entered)),
+                ("app", first, drag(Entered)),
+                ("first", first, Enter),
+                ("app", first, Enter),
+                ("second", second, drag(Entered)),
+                ("app", second, drag(Entered)),
+                ("second", second, Enter),
+                ("app", second, Enter),
+                ("first", first, drag(Dropped)),
+                ("app", first, drag(Dropped)),
+                ("first", first, Drop(paths.clone())),
+                ("app", first, Drop(paths.clone())),
+                ("first", first, drag(Left)),
+                ("app", first, drag(Left)),
+                ("first", first, Leave),
+                ("app", first, Leave),
+                ("second", second, drag(Left)),
+                ("app", second, drag(Left)),
+                ("second", second, Leave),
+                ("app", second, Leave),
+            ]
+        );
+    }
+
+    #[test]
+    fn closing_a_window_forgets_its_file_drag() {
+        let (mut cx, [first, second], _) = two_windows();
+        let paths = files(&["one.txt"]);
+        for window in [first, second] {
+            cx.emit_window_event(window, file_drag(FileDragPhase::Enter, &paths, None));
+        }
+        EventManager::new().flush_events(&mut cx.0, |_| {});
+        assert!(cx.0.file_drag_hover.contains_key(&first));
+
+        cx.0.remove(first);
+        assert!(!cx.0.file_drag_hover.contains_key(&first));
+        assert!(cx.0.file_drag_hover.contains_key(&second));
+    }
+
+    #[test]
+    fn in_app_drag_and_drop_is_unaffected_by_file_drags() {
+        use DragSeen::*;
+
+        let root = Entity::root();
+        let mut cx = BackendContext::new(Context::new());
+        cx.0.windows.insert(root, Default::default());
+        cx.0.add_built_in_styles();
+        let source = Element::new(&mut cx.0)
+            .position_type(PositionType::Absolute)
+            .size(Pixels(50.0))
+            .on_drag(|ex| ex.set_drop_data(ex.current()))
+            .entity();
+        let zone = Element::new(&mut cx.0)
+            .position_type(PositionType::Absolute)
+            .left(Pixels(50.0))
+            .size(Pixels(50.0))
+            .entity();
+        cx.set_window_size(root, 100.0, 50.0);
+        cx.process_style_updates();
+        cx.process_visual_updates();
+        let visits = record_drags(&mut cx, &[("zone", zone)]);
+
+        dispatch(&mut cx, WindowEvent::MouseMove(25.0, 25.0));
+        dispatch(&mut cx, WindowEvent::MouseDown(MouseButton::Left));
+        dispatch(&mut cx, WindowEvent::MouseMove(75.0, 25.0));
+        dispatch(&mut cx, WindowEvent::MouseMove(80.0, 25.0));
+        dispatch(&mut cx, WindowEvent::MouseUp(MouseButton::Left));
+
+        assert_eq!(
+            *visits.borrow(),
+            [
+                ("zone", zone, Enter),
+                ("zone", zone, Move(80.0, 25.0)),
+                ("zone", zone, DropEntity(source)),
+                ("zone", zone, Leave),
+            ]
+        );
+        assert!(cx.0.drop_data.is_none());
+        assert!(cx.0.file_drag_hover.is_empty());
+    }
+
+    #[test]
+    fn file_drag_without_a_position_at_first_moves_onto_a_view() {
+        use DragSeen::*;
+        use FileDragPhase::{Enter as Entered, Leave as Left, Move as Moved};
+
+        let root = Entity::root();
+        let (mut cx, left, _) = two_drop_zones();
+        let visits = record_drags(&mut cx, &[("root", root), ("left", left)]);
+        let paths = files(&["one.txt"]);
+        let drag = |phase, position| File(file_drag(phase, &paths, position));
+        let point = Some((10.0, 20.0));
+
+        // On X11 the drag enters with no position, then moves.
+        send_file_drags(
+            &mut cx,
+            root,
+            vec![
+                file_drag(Entered, &paths, None),
+                file_drag(Moved, &paths, point),
+                file_drag(Left, &[], None),
+            ],
+        );
+
+        assert_eq!(
+            *visits.borrow(),
+            [
+                ("root", root, drag(Entered, None)),
+                ("root", root, Enter),
+                ("root", root, drag(Left, None)),
+                ("root", root, Leave),
+                ("left", left, drag(Entered, point)),
+                ("root", left, drag(Entered, point)),
+                ("left", left, Enter),
+                ("root", left, Enter),
+                ("left", left, drag(Moved, point)),
+                ("root", left, drag(Moved, point)),
+                ("left", left, Move(10.0, 20.0)),
+                ("root", left, Move(10.0, 20.0)),
+                ("left", left, drag(Left, point)),
+                ("root", left, drag(Left, point)),
+                ("left", left, Leave),
+                ("root", left, Leave),
+            ]
+        );
+    }
+
+    #[test]
+    fn file_drag_leave_reaches_the_entered_view_after_the_view_under_it_is_removed() {
+        let root = Entity::root();
+        let mut cx = BackendContext::new(Context::new());
+        cx.0.windows.insert(root, Default::default());
+        cx.0.add_built_in_styles();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (enter_log, leave_log) = (log.clone(), log.clone());
+        let mut child = Entity::null();
+        let zone = Element::new(&mut cx.0)
+            .size(Pixels(80.0))
+            .on_drag_enter(move |_| enter_log.lock().unwrap().push("enter"))
+            .on_drag_leave(move |_| leave_log.lock().unwrap().push("leave"))
+            .entity();
+        cx.with_current(zone, |cx| child = Element::new(cx).size(Pixels(40.0)).entity());
+        cx.set_window_size(root, 100.0, 100.0);
+        cx.process_style_updates();
+        cx.process_visual_updates();
+        let visits = record_drags(&mut cx, &[("zone", zone)]);
+        let paths = files(&["one.txt"]);
+
+        send_file_drags(
+            &mut cx,
+            root,
+            vec![file_drag(FileDragPhase::Enter, &paths, Some((10.0, 10.0)))],
+        );
+        cx.0.remove(child);
+        visits.take();
+        send_file_drags(&mut cx, root, vec![file_drag(FileDragPhase::Leave, &[], None)]);
+
+        assert_eq!(*log.lock().unwrap(), ["enter", "leave"]);
+        assert_eq!(
+            visits.take(),
+            [
+                (
+                    "zone",
+                    zone,
+                    DragSeen::File(file_drag(FileDragPhase::Leave, &paths, Some((10.0, 10.0))))
+                ),
+                ("zone", zone, DragSeen::Leave),
+            ]
+        );
+    }
+
+    #[test]
+    fn file_drag_leave_reaches_the_zone_when_the_view_under_it_goes_before_delivery() {
+        let root = Entity::root();
+        let mut cx = BackendContext::new(Context::new());
+        cx.0.windows.insert(root, Default::default());
+        cx.0.add_built_in_styles();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (enter_log, leave_log) = (log.clone(), log.clone());
+        let show_child = Signal::new(true);
+        let zone = Element::new(&mut cx.0)
+            .size(Pixels(80.0))
+            .on_drag_enter(move |_| enter_log.lock().unwrap().push("enter"))
+            .on_drag_leave(move |_| leave_log.lock().unwrap().push("leave"))
+            .entity();
+        cx.with_current(zone, |cx| {
+            Binding::new(cx, show_child, move |cx| {
+                if show_child.get() {
+                    Element::new(cx).size(Pixels(40.0));
+                }
+            });
+        });
+        cx.set_window_size(root, 100.0, 100.0);
+        cx.process_style_updates();
+        cx.process_visual_updates();
+
+        let paths = files(&["one.txt"]);
+        send_file_drags(
+            &mut cx,
+            root,
+            vec![file_drag(FileDragPhase::Enter, &paths, Some((10.0, 10.0)))],
+        );
+        // The binding removes the view under the drag after the leave is routed to it, but
+        // before the leave is delivered.
+        show_child.set(false);
+        send_file_drags(&mut cx, root, vec![file_drag(FileDragPhase::Leave, &[], None)]);
+
+        assert_eq!(*log.lock().unwrap(), ["enter", "leave"]);
+    }
+
+    #[test]
+    fn file_drop_reaches_on_drop_once_with_every_path() {
+        let root = Entity::root();
+        let mut cx = BackendContext::new(Context::new());
+        cx.0.windows.insert(root, Default::default());
+        cx.0.add_built_in_styles();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let record = || {
+            let log = log.clone();
+            move |entry: String| log.lock().unwrap().push(entry)
+        };
+        let (enter, moved, dropped, leave) = (record(), record(), record(), record());
+        Element::new(&mut cx.0)
+            .size(Pixels(50.0))
+            .on_drag_enter(move |_| enter("enter".into()))
+            .on_drag_move(move |_, x, y| moved(format!("move {x},{y}")))
+            .on_drop(move |_, data| dropped(format!("drop {data:?}")))
+            .on_drag_leave(move |_| leave("leave".into()));
+        cx.set_window_size(root, 100.0, 100.0);
+        cx.process_style_updates();
+        cx.process_visual_updates();
+        let paths = files(&["one.txt", "two.txt", "three.txt"]);
+
+        send_file_drags(
+            &mut cx,
+            root,
+            vec![
+                file_drag(FileDragPhase::Enter, &paths, Some((10.0, 20.0))),
+                file_drag(FileDragPhase::Move, &paths, Some((12.0, 20.0))),
+                file_drag(FileDragPhase::Drop, &paths, Some((12.0, 20.0))),
+            ],
+        );
+
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                "enter".to_string(),
+                "move 12,20".to_string(),
+                format!("drop {:?}", DropData::Files(paths)),
+                "leave".to_string(),
+            ]
+        );
     }
 
     fn dispatch(cx: &mut BackendContext, event: WindowEvent) {
