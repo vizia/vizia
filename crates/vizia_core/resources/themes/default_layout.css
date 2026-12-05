@@ -688,8 +688,13 @@ resizable.top > resize-handle {
 }
 
 resizable:active > resize-handle,
-resizable > resize-handle:hover {
+resizable > resize-handle:hover,
+resizable > resize-handle:focus-visible {
     opacity: 1;
+}
+
+resizable.not-resizable > resize-handle {
+    display: none;
 }
 
 /* SCROLLVIEW */

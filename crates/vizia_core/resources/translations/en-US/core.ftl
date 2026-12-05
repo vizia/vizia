@@ -1,5 +1,8 @@
 ## Built-in view translations
 
+## Resizable
+resizable-handle-name = Resize
+
 ## Calendar
 calendar-previous-month = Previous month
 calendar-next-month = Next month

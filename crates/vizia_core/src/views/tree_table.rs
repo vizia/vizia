@@ -680,6 +680,10 @@ where
                                 },
                             )
                             .width(width_signal)
+                            .toggle_class(
+                                "not-resizable",
+                                resizable_columns.map(move |enabled| !*enabled || !resizable.get()),
+                            )
                             .min_width(min_width.map(|value| Pixels(*value)));
                         }
                     }
