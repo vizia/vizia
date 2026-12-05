@@ -601,6 +601,7 @@ impl VirtualList {
                     })
                 })
             })
+            .keyboard_scrollable(false)
             .show_horizontal_scrollbar(show_horizontal_scrollbar)
             .show_vertical_scrollbar(show_vertical_scrollbar)
             .scroll_to_cursor(scroll_to_cursor)
@@ -787,6 +788,7 @@ impl VirtualList {
                     .height(Pixels(num_items as f32 * item_height));
                 })
             })
+            .keyboard_scrollable(false)
             .show_horizontal_scrollbar(show_horizontal_scrollbar)
             .show_vertical_scrollbar(show_vertical_scrollbar)
             .scroll_to_cursor(scroll_to_cursor)

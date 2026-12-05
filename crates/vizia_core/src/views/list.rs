@@ -679,6 +679,7 @@ impl List {
                     content.clone(),
                 );
             })
+            .keyboard_scrollable(false)
             .show_horizontal_scrollbar(show_horizontal_scrollbar)
             .show_vertical_scrollbar(show_vertical_scrollbar)
             .scroll_to_cursor(scroll_to_cursor)
@@ -864,6 +865,7 @@ impl List {
                     content.clone(),
                 );
             })
+            .keyboard_scrollable(false)
             .show_horizontal_scrollbar(show_horizontal_scrollbar)
             .show_vertical_scrollbar(show_vertical_scrollbar)
             .scroll_to_cursor(scroll_to_cursor)
