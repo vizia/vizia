@@ -1,5 +1,16 @@
 use crate::prelude::*;
 
+/// The distance in logical pixels a resizable view is resized by when an arrow key is pressed.
+const KEY_RESIZE_STEP: f32 = 10.0;
+/// The distance in logical pixels a resizable view is resized by when an arrow key is pressed while holding shift.
+const KEY_RESIZE_LARGE_STEP: f32 = 50.0;
+
+/// Internal events sent by the resize handle in response to key presses.
+enum ResizeHandleEvent {
+    /// Move the resizable edge by the given distance, where positive values are right and down.
+    Nudge { dx: f32, dy: f32 },
+}
+
 /// A direction for resizing a resizable stack from one of its edges.
 #[derive(PartialEq, Clone, Copy)]
 pub enum ResizeStackDirection {
@@ -91,7 +102,10 @@ impl Resizable {
             start_size: 0.0,
         }
         .build(cx, |cx| {
-            ResizeHandle::new(cx);
+            ResizeHandle::new(cx).orientation(direction.map(|dir| {
+                // The handle is a separator, so it runs perpendicular to the resize direction.
+                if dir.is_horizontal() { Orientation::Vertical } else { Orientation::Horizontal }
+            }));
             (content)(cx);
         })
         .toggle_class("horizontal", direction.map(|dir| dir.is_vertical()))
@@ -197,6 +211,25 @@ impl View for Resizable {
             }
         });
 
+        event.map(|handle_event, meta| match handle_event {
+            ResizeHandleEvent::Nudge { dx, dy } => {
+                let direction = self.direction.get();
+                let delta = if direction.is_horizontal() { *dx } else { *dy };
+                let size = if direction.is_horizontal() { cx.bounds().w } else { cx.bounds().h }
+                    / cx.scale_factor();
+
+                // The edge moves in the direction of the key, so a leading edge shrinks the view.
+                let new_size =
+                    if direction.resizes_from_leading_edge() { size - delta } else { size + delta };
+
+                if delta != 0.0 && new_size.is_finite() && new_size > 5.0 {
+                    (self.on_drag)(cx, new_size);
+                }
+
+                meta.consume();
+            }
+        });
+
         event.map(|window_event, _| match window_event {
             WindowEvent::MouseMove(x, y) => {
                 let dpi = cx.scale_factor();
@@ -240,11 +273,19 @@ impl Handle<'_, Resizable> {
     }
 }
 
+/// The draggable edge of a [Resizable] view.
+///
+/// When focused, the arrow keys move the edge, holding shift for a larger step, and enter resets the size.
 pub struct ResizeHandle;
 
 impl ResizeHandle {
     pub fn new(cx: &mut Context) -> Handle<Self> {
-        Self.build(cx, |_cx| {}).position_type(PositionType::Absolute).z_index(10)
+        Self.build(cx, |_cx| {})
+            .position_type(PositionType::Absolute)
+            .z_index(10)
+            .role(Role::Splitter)
+            .name(Localized::new("resizable-handle-name"))
+            .navigable(true)
     }
 }
 
@@ -254,7 +295,7 @@ impl View for ResizeHandle {
     }
 
     fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
-        event.map(|window_event, _| match window_event {
+        event.map(|window_event, meta| match window_event {
             WindowEvent::PressDown { mouse } if *mouse => {
                 cx.emit(ResizableEvent::StartDrag {
                     cursor_x: cx.mouse.cursor_x,
@@ -266,7 +307,91 @@ impl View for ResizeHandle {
                 cx.emit(ResizableEvent::Reset);
             }
 
+            WindowEvent::KeyDown(code, _) => {
+                if cx.modifiers.ctrl() || cx.modifiers.alt() || cx.modifiers.logo() {
+                    return;
+                }
+
+                let step =
+                    if cx.modifiers.shift() { KEY_RESIZE_LARGE_STEP } else { KEY_RESIZE_STEP };
+                let (dx, dy) = match code {
+                    Code::ArrowLeft => (-step, 0.0),
+                    Code::ArrowRight => (step, 0.0),
+                    Code::ArrowUp => (0.0, -step),
+                    Code::ArrowDown => (0.0, step),
+                    Code::Enter => {
+                        cx.emit(ResizableEvent::Reset);
+                        meta.consume();
+                        return;
+                    }
+                    _ => return,
+                };
+
+                cx.emit(ResizeHandleEvent::Nudge { dx, dy });
+                meta.consume();
+            }
+
             _ => {}
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::WindowState;
+    use crate::events::EventManager;
+    use std::{cell::RefCell, rc::Rc};
+
+    /// Presses `keys` on the focused handle of a 100px wide or tall resizable view resized from
+    /// `direction`, returning the sizes passed to `on_drag` and the number of resets.
+    fn press(direction: ResizeStackDirection, keys: &[Code]) -> (Vec<f32>, usize) {
+        let mut cx = Context::default();
+        cx.windows.insert(Entity::root(), WindowState::default());
+        let sizes = Rc::new(RefCell::new(Vec::new()));
+        let resets = Rc::new(RefCell::new(0));
+        let (sizes_in, resets_in) = (sizes.clone(), resets.clone());
+
+        let entity = Resizable::new(
+            &mut cx,
+            Signal::new(Pixels(100.0)),
+            direction,
+            move |_, size| sizes_in.borrow_mut().push(size),
+            |_| {},
+        )
+        .on_reset(move |_| *resets_in.borrow_mut() += 1)
+        .entity();
+        cx.cache.set_bounds(entity, BoundingBox { x: 0.0, y: 0.0, w: 100.0, h: 100.0 });
+
+        // Key events are sent to the focused view.
+        let handle = cx.tree.get_first_child(entity).unwrap();
+        cx.focused = handle;
+
+        for &key in keys {
+            cx.emit_to(handle, WindowEvent::KeyDown(key, None));
+            EventManager::new().flush_events(&mut cx, |_| {});
+        }
+
+        (sizes.take(), resets.take())
+    }
+
+    #[test]
+    fn arrow_keys_move_the_edge_in_the_direction_of_the_key() {
+        let step = KEY_RESIZE_STEP;
+        assert_eq!(press(ResizeStackDirection::Right, &[Code::ArrowRight]).0, vec![100.0 + step]);
+        assert_eq!(press(ResizeStackDirection::Right, &[Code::ArrowLeft]).0, vec![100.0 - step]);
+        assert_eq!(press(ResizeStackDirection::Left, &[Code::ArrowLeft]).0, vec![100.0 + step]);
+        assert_eq!(press(ResizeStackDirection::Bottom, &[Code::ArrowDown]).0, vec![100.0 + step]);
+        assert_eq!(press(ResizeStackDirection::Top, &[Code::ArrowDown]).0, vec![100.0 - step]);
+    }
+
+    #[test]
+    fn arrow_keys_across_the_resize_axis_are_ignored() {
+        assert!(press(ResizeStackDirection::Right, &[Code::ArrowUp, Code::ArrowDown]).0.is_empty());
+    }
+
+    #[test]
+    fn enter_resets_the_size() {
+        assert_eq!(press(ResizeStackDirection::Right, &[Code::Enter]), (vec![], 1));
     }
 }
