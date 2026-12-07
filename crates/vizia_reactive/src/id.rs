@@ -67,7 +67,11 @@ impl Id {
         if let Ok((children, signal, effect)) = RUNTIME.try_with(|runtime| {
             // Clean up scope-specific data
             runtime.scope_contexts.borrow_mut().remove(self);
-            runtime.parents.borrow_mut().remove(self);
+            if let Some(parent) = runtime.parents.borrow_mut().remove(self)
+                && let Some(siblings) = runtime.children.borrow_mut().get_mut(&parent)
+            {
+                siblings.remove(self);
+            }
 
             (
                 runtime.children.borrow_mut().remove(self),

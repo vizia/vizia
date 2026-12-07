@@ -12,6 +12,7 @@ rust-version.workspace = true
 vizia_core.workspace = true
 vizia_input.workspace = true
 vizia_id.workspace = true
+vizia_reactive.workspace = true
 
 baseview.workspace = true
 raw-window-handle.workspace = true

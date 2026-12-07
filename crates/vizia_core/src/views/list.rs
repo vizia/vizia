@@ -111,6 +111,8 @@ struct ListItemsBinding<T: 'static> {
     focus_visibility: Signal<bool>,
     /// Internal signals for each list item.
     item_signals: Vec<Signal<T>>,
+    /// Scope owning the signals and reactive state created for each list item.
+    item_scopes: Vec<Scope>,
     /// Entity IDs of the ListItem views.
     item_entities: Vec<Entity>,
     /// Previous values, used for value-based diffing.
@@ -130,6 +132,8 @@ struct CustomListItemsBinding<T: 'static> {
     selection: Signal<BTreeSet<usize>>,
     /// Internal signals for each list item.
     item_signals: Vec<Signal<T>>,
+    /// Scope owning the signals and reactive state created for each list item.
+    item_scopes: Vec<Scope>,
     /// Entity IDs of caller-built item views.
     item_entities: Vec<Entity>,
     /// Previous values, used for value-based diffing.
@@ -155,7 +159,7 @@ impl<T: PartialEq + Clone + 'static> ListItemsBinding<T> {
         cx.tree.add(entity, cx.current()).expect("Failed to add to tree");
         cx.tree.set_ignored(entity, true);
 
-        let scope = Scope::new();
+        let scope = Scope::current().create_child();
         let initial_values: Vec<T> = scope.enter(|| {
             UpdaterEffect::new(
                 move || list.with(|list| list.deref().to_vec()),
@@ -176,6 +180,7 @@ impl<T: PartialEq + Clone + 'static> ListItemsBinding<T> {
             focused,
             focus_visibility,
             item_signals: Vec::new(),
+            item_scopes: Vec::new(),
             item_entities: Vec::new(),
             prev_values: Vec::new(),
             scope,
@@ -183,10 +188,7 @@ impl<T: PartialEq + Clone + 'static> ListItemsBinding<T> {
 
         // Build initial items.
         for (index, value) in initial_values.iter().enumerate() {
-            let signal = Signal::new(value.clone());
-            let entity = binding.create_item_entity(cx, index, signal);
-            binding.item_signals.push(signal);
-            binding.item_entities.push(entity);
+            binding.build_item(cx, index, value);
             binding.prev_values.push(value.clone());
         }
         binding.update_list_metadata(cx, initial_values.len());
@@ -195,6 +197,19 @@ impl<T: PartialEq + Clone + 'static> ListItemsBinding<T> {
 
         let _: Handle<Self> =
             Handle { current: entity, entity, p: Default::default(), cx }.ignore();
+    }
+
+    /// Builds the item at `index`, creating its signals under a scope that is disposed when the
+    /// item is removed.
+    fn build_item(&mut self, cx: &mut Context, index: usize, value: &T) {
+        let scope = self.scope.create_child();
+        let (signal, entity) = scope.enter(|| {
+            let signal = Signal::new(value.clone());
+            (signal, self.create_item_entity(cx, index, signal))
+        });
+        self.item_signals.push(signal);
+        self.item_scopes.push(scope);
+        self.item_entities.push(entity);
     }
 
     fn update_list_metadata(&self, cx: &mut Context, len: usize) {
@@ -238,9 +253,12 @@ impl<T: PartialEq + Clone + 'static> BindingHandler for ListItemsBinding<T> {
             .position(|(old, new)| old != new)
             .unwrap_or(self.prev_values.len().min(new_len));
 
-        // Remove all entities from first_diff onward.
+        // Remove all entities from first_diff onward, then dispose their scopes.
         for entity in self.item_entities.drain(first_diff..) {
             cx.remove(entity);
+        }
+        for scope in self.item_scopes.drain(first_diff..) {
+            scope.dispose();
         }
         self.item_signals.truncate(first_diff);
 
@@ -251,11 +269,7 @@ impl<T: PartialEq + Clone + 'static> BindingHandler for ListItemsBinding<T> {
                 // Update existing signal
                 self.item_signals[index].set(value.clone());
             } else {
-                // Create new signal and item
-                let signal = Signal::new(value.clone());
-                let entity = self.create_item_entity(cx, index, signal);
-                self.item_signals.push(signal);
-                self.item_entities.push(entity);
+                self.build_item(cx, index, value);
             }
         }
 
@@ -288,7 +302,7 @@ impl<T: PartialEq + Clone + 'static> CustomListItemsBinding<T> {
         cx.tree.add(entity, cx.current()).expect("Failed to add to tree");
         cx.tree.set_ignored(entity, true);
 
-        let scope = Scope::new();
+        let scope = Scope::current().create_child();
         let initial_values: Vec<T> = scope.enter(|| {
             UpdaterEffect::new(
                 move || list.with(|list| list.deref().to_vec()),
@@ -307,6 +321,7 @@ impl<T: PartialEq + Clone + 'static> CustomListItemsBinding<T> {
             item_content,
             selection,
             item_signals: Vec::new(),
+            item_scopes: Vec::new(),
             item_entities: Vec::new(),
             prev_values: Vec::new(),
             scope,
@@ -314,10 +329,7 @@ impl<T: PartialEq + Clone + 'static> CustomListItemsBinding<T> {
 
         // Build initial items.
         for (index, value) in initial_values.iter().enumerate() {
-            let signal = Signal::new(value.clone());
-            let entity = binding.create_item_entity(cx, index, signal);
-            binding.item_signals.push(signal);
-            binding.item_entities.push(entity);
+            binding.build_item(cx, index, value);
             binding.prev_values.push(value.clone());
         }
         binding.update_list_metadata(cx, initial_values.len());
@@ -326,6 +338,19 @@ impl<T: PartialEq + Clone + 'static> CustomListItemsBinding<T> {
 
         let _: Handle<Self> =
             Handle { current: entity, entity, p: Default::default(), cx }.ignore();
+    }
+
+    /// Builds the item at `index`, creating its signals under a scope that is disposed when the
+    /// item is removed.
+    fn build_item(&mut self, cx: &mut Context, index: usize, value: &T) {
+        let scope = self.scope.create_child();
+        let (signal, entity) = scope.enter(|| {
+            let signal = Signal::new(value.clone());
+            (signal, self.create_item_entity(cx, index, signal))
+        });
+        self.item_signals.push(signal);
+        self.item_scopes.push(scope);
+        self.item_entities.push(entity);
     }
 
     fn update_list_metadata(&self, cx: &mut Context, len: usize) {
@@ -364,9 +389,12 @@ impl<T: PartialEq + Clone + 'static> BindingHandler for CustomListItemsBinding<T
             .position(|(old, new)| old != new)
             .unwrap_or(self.prev_values.len().min(new_len));
 
-        // Remove all entities from first_diff onward.
+        // Remove all entities from first_diff onward, then dispose their scopes.
         for entity in self.item_entities.drain(first_diff..) {
             cx.remove(entity);
+        }
+        for scope in self.item_scopes.drain(first_diff..) {
+            scope.dispose();
         }
         self.item_signals.truncate(first_diff);
 
@@ -376,10 +404,7 @@ impl<T: PartialEq + Clone + 'static> BindingHandler for CustomListItemsBinding<T
             if index < self.item_signals.len() {
                 self.item_signals[index].set(value.clone());
             } else {
-                let signal = Signal::new(value.clone());
-                let entity = self.create_item_entity(cx, index, signal);
-                self.item_signals.push(signal);
-                self.item_entities.push(entity);
+                self.build_item(cx, index, value);
             }
         }
 
@@ -1488,6 +1513,36 @@ mod tests {
     #[test]
     fn clears_focused_index_when_out_of_range() {
         assert_eq!(normalize_focused_index(Some(5), 5), None);
+    }
+
+    #[test]
+    fn signals_of_removed_items_are_disposed() {
+        use crate::context::WindowState;
+        use std::cell::RefCell;
+
+        let mut cx = Context::default();
+        cx.windows.insert(Entity::root(), WindowState::default());
+        let items = Rc::new(RefCell::new(Vec::<Signal<u32>>::new()));
+        let created = Rc::new(RefCell::new(Vec::<Signal<u32>>::new()));
+        let (items_in, created_in) = (items.clone(), created.clone());
+
+        let list = Signal::new(vec![0u32, 1, 2]);
+        List::new(&mut cx, list, move |cx, _, item| {
+            items_in.borrow_mut().push(item);
+            created_in.borrow_mut().push(Signal::new(0));
+            Label::new(cx, item);
+        });
+
+        list.set(vec![0]);
+        crate::systems::binding_system(&mut cx);
+
+        let (items, created) = (items.borrow(), created.borrow());
+        assert_eq!(items[0].try_get_untracked(), Some(0));
+        assert_eq!(created[0].try_get_untracked(), Some(0));
+        for index in 1..3 {
+            assert_eq!(items[index].try_get_untracked(), None);
+            assert_eq!(created[index].try_get_untracked(), None);
+        }
     }
 
     /// Sends `events` to a fresh list of `num_items` items and returns the indices passed to

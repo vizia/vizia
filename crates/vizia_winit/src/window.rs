@@ -37,6 +37,7 @@ use skia_safe::{
 };
 
 use vizia_core::prelude::*;
+use vizia_reactive::Scope;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{CursorGrabMode, CursorIcon, CustomCursor, WindowAttributes, WindowLevel};
 use winit::{dpi::*, window::WindowId};
@@ -379,6 +380,16 @@ pub fn create_surface(
 
 type WindowCallback = Option<Box<dyn Fn(&mut EventContext)>>;
 
+type WindowContent = Arc<dyn Fn(&mut Context)>;
+
+/// Wraps window `content` so the signals it creates belong to a new scope, which is disposed
+/// when the window entity is removed. The scope is parented to the scope that is current when the
+/// window view is built, so a window created inside a `Binding` is also disposed with it.
+fn scoped_content(content: impl 'static + Fn(&mut Context)) -> (Scope, WindowContent) {
+    let scope = Scope::current().create_child();
+    (scope, Arc::new(move |cx| scope.enter(|| content(cx))))
+}
+
 pub struct Window {
     pub window: Option<Arc<winit::window::Window>>,
     pub on_close: WindowCallback,
@@ -393,6 +404,7 @@ impl Window {
     }
 
     pub fn new(cx: &mut Context, content: impl 'static + Fn(&mut Context)) -> Handle<Self> {
+        let (scope, content) = scoped_content(content);
         Self {
             window: None,
             on_close: None,
@@ -404,7 +416,8 @@ impl Window {
             cx.windows.insert(
                 cx.current(),
                 WindowState {
-                    content: Some(Arc::new(content)),
+                    content: Some(content),
+                    scope: Some(scope),
                     window_description: WindowDescription::new(),
                     ..Default::default()
                 },
@@ -420,6 +433,7 @@ impl Window {
         is_modal: bool,
         content: impl 'static + Fn(&mut Context),
     ) -> Handle<Self> {
+        let (scope, content) = scoped_content(content);
         Self {
             window: None,
             on_close: None,
@@ -438,7 +452,8 @@ impl Window {
                 WindowState {
                     owner: Some(parent_window),
                     is_modal: true,
-                    content: Some(Arc::new(content)),
+                    content: Some(content),
+                    scope: Some(scope),
                     window_description: WindowDescription::new(),
                     ..Default::default()
                 },
@@ -828,6 +843,20 @@ impl WindowModifiers for Handle<'_, Window> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_content_signals_belong_to_the_window_scope() {
+        let mut cx = Context::default();
+        let created = std::rc::Rc::new(std::cell::Cell::new(None));
+        let created_in = created.clone();
+        let (scope, content) = scoped_content(move |_| created_in.set(Some(Signal::new(1))));
+
+        (content)(&mut cx);
+        let signal: Signal<i32> = created.get().unwrap();
+        assert_eq!(signal.try_get_untracked(), Some(1));
+        scope.dispose();
+        assert_eq!(signal.try_get_untracked(), None);
+    }
 
     #[test]
     fn resize_uses_confirmed_extent_for_gl_and_targets() {
