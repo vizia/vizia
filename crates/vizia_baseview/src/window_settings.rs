@@ -9,6 +9,34 @@ pub enum WindowScalePolicy {
     ScaleFactor(f64),
 }
 
+/// Controls how [`Application::create_window`](crate::Application::create_window)
+/// handles window creation when related to a parent.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WindowParentingPolicy {
+    /// Window attached to a parent whose handle is provided.
+    Attached(baseview::ParentWindowHandle),
+    /// Window is expected to be attached later using
+    /// [`Window::set_parent`](baseview::Window::set_parent).
+    Deferred,
+    /// Create a top-level window with no parent.
+    Detached,
+}
+
+impl WindowParentingPolicy {
+    /// Create an [`Attached`](Self::Attached) policy a [`HasWindowHandle`](raw_window_handle::HasWindowHandle).
+    ///
+    /// # Panics
+    ///
+    /// Panics if the handle is not valid.
+    pub fn attached(parent: &impl raw_window_handle::HasWindowHandle) -> Self {
+        Self::Attached(baseview::ParentWindowHandle::from_window(parent))
+    }
+
+    pub fn is_parented(&self) -> bool {
+        !matches!(self, Self::Detached)
+    }
+}
+
 /// Controls how often the window's frame loop is driven.
 ///
 /// Only [`FramePolicy::Continuous`] is currently offered. `OnDemand` requires a

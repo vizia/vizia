@@ -1,6 +1,6 @@
 use crate::window::ViziaWindow;
 use crate::window::{create_surface, user_scaled_size};
-use crate::window_settings::{FramePolicy, WindowScalePolicy};
+use crate::window_settings::{FramePolicy, WindowParentingPolicy, WindowScalePolicy};
 use baseview::{Window, WindowContext};
 use gl_rs as gl;
 use gl_rs::types::GLint;
@@ -13,7 +13,31 @@ use vizia_core::backend::*;
 use vizia_core::prelude::*;
 
 #[derive(Debug)]
-pub enum ApplicationError {}
+pub enum ApplicationError {
+    Baseview(baseview::Error),
+}
+
+impl From<baseview::Error> for ApplicationError {
+    fn from(err: baseview::Error) -> Self {
+        ApplicationError::Baseview(err)
+    }
+}
+
+impl std::fmt::Display for ApplicationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ApplicationError::Baseview(err) => write!(f, "baseview error: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for ApplicationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ApplicationError::Baseview(err) => Some(err),
+        }
+    }
+}
 
 ///Creating a new application creates a root `Window` and a `Context`. Views declared within the closure passed to `Application::new()` are added to the context and rendered into the root window.
 ///
@@ -180,6 +204,29 @@ where
         )
     }
 
+    /// Create a new window without showing it.
+    ///
+    /// Use [`Window::show`].
+    ///
+    /// * `parenting` - Parenting policy. Attached, deferred attach or detached.
+    /// * `host` - Callbacks into the system hosting the window.
+    pub fn create_window(
+        self,
+        parenting: WindowParentingPolicy,
+        host: Option<baseview::host::Host>,
+    ) -> Result<Window, baseview::Error> {
+        ViziaWindow::create(
+            parenting,
+            host,
+            self.window_description,
+            self.window_scale_policy,
+            self.frame_policy,
+            self.app,
+            self.on_idle,
+            self.ignore_default_theme,
+        )
+    }
+
     /// Takes a closure which will be called at the end of every loop of the application.
     ///
     /// The callback provides a place to run 'idle' processing and happens at the end of each loop but before drawing.
@@ -230,10 +277,10 @@ pub(crate) struct ApplicationRunner {
     pub dirty_surface: skia_safe::Surface,
     window_description: WindowDescription,
     /// `true` when the underlying baseview window was opened via
-    /// [`Application::open_parented`] (i.e. the vizia application is embedded
-    /// inside a host such as a DAW). Gates lifecycle decisions that
-    /// should be left to the host: when parented, vizia_baseview must
-    /// not interpret Cmd+Q as a close request, because closing the
+    /// [`Application::open_parented`] or [`Application::create_window`]
+    /// (i.e. the vizia application is embedded inside a host such as a DAW).
+    /// Gates lifecycle decisions that should be left to the host: when parented,
+    /// vizia_baseview must not interpret Cmd+Q as a close request, because closing the
     /// child window without the host's knowledge leaves the host with
     /// an empty plug-in shell.
     is_parented: bool,
@@ -269,6 +316,14 @@ impl ApplicationRunner {
         }
     }
 
+    /// Apply a new logical window size, before the user scale factor.
+    ///
+    /// Driven by `WindowEvent::SetSize(WindowSize)`.
+    fn apply_inner_size(&mut self, new_inner_size: WindowSize) {
+        self.window_description.inner_size = new_inner_size;
+        self.apply_window_description_size();
+    }
+
     /// Apply a new user scale factor: resize the embedded window,
     /// then update vizia's tracked DPI factor + root viewport bounds and
     /// recreate the Skia render surfaces at the window's current size.
@@ -282,7 +337,10 @@ impl ApplicationRunner {
     /// old size until the `Resized` from the next loop applies the new one.
     fn apply_user_scale(&mut self, new_user_scale: f64) {
         self.window_description.user_scale_factor = new_user_scale;
+        self.apply_window_description_size();
+    }
 
+    fn apply_window_description_size(&mut self) {
         // baseview treats the user scale factor as part of its
         // logical size, so the size we hand to `Window::resize` is
         // already user-scaled. The HiDPI factor is applied on top by
@@ -320,6 +378,7 @@ impl ApplicationRunner {
         // scale change requests get latched into locals here and applied
         // after the drain.
         let mut pending_user_scale: Option<f64> = None;
+        let mut pending_inner_size: Option<WindowSize> = None;
         self.event_manager.flush_events(self.cx.context(), |window_event| {
             // For some reason calling window.close() crashes baseview on macos
             // WindowEvent::WindowClose => *should_close = true,
@@ -333,6 +392,9 @@ impl ApplicationRunner {
                 WindowEvent::SetUserScale(factor) => {
                     pending_user_scale = Some(*factor);
                 }
+                WindowEvent::SetSize(size) => {
+                    pending_inner_size = Some(*size);
+                }
                 WindowEvent::SetCursor(icon) => {
                     _ = self.window_context.set_mouse_cursor(translate_mouse_cursor(*icon))
                 }
@@ -340,8 +402,14 @@ impl ApplicationRunner {
             }
         });
 
-        if let Some(new_user_scale) = pending_user_scale {
-            self.apply_user_scale(new_user_scale);
+        match (pending_inner_size, pending_user_scale) {
+            (Some(new_inner_size), Some(new_user_scale)) => {
+                self.window_description.inner_size = new_inner_size;
+                self.apply_user_scale(new_user_scale);
+            }
+            (Some(new_inner_size), None) => self.apply_inner_size(new_inner_size),
+            (None, Some(new_user_scale)) => self.apply_user_scale(new_user_scale),
+            (None, None) => {}
         }
 
         // if *cx.window_size() != self.current_window_size
