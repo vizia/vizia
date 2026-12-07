@@ -177,6 +177,9 @@ pub struct Context {
     pub(crate) hover_tracking: HashMap<Entity, crate::systems::hover::HoverTracking>,
     pub(crate) drag_hovered: Entity,
     pub(crate) focused: Entity,
+    /// Whether the focused view had `:focus-visible` when the window last lost focus, so getting
+    /// focus back only brings the focus ring back if it was showing.
+    pub(crate) focus_visible_before_window_blur: bool,
     pub(crate) focus_stack: Vec<Entity>,
     pub(crate) cursor_icon_locked_by: Option<Entity>,
 
@@ -207,6 +210,23 @@ pub struct Context {
 
     pub(crate) drop_data: Option<DropData>,
     pub(crate) active_drag_view: Option<Entity>,
+}
+
+/// The focus visibility a view focused without choosing one takes over from the focused view.
+///
+/// While the window is unfocused the focused view has no `:focus` and its `:focus-visible` has
+/// been cleared, so it goes by whether the ring was showing when the window lost focus.
+pub(crate) fn inherited_focus_visibility(
+    style: &Style,
+    focused: Entity,
+    focus_visible_before_window_blur: bool,
+) -> bool {
+    match style.pseudo_classes.get(focused) {
+        Some(classes) if classes.contains(PseudoClassFlags::FOCUS) => {
+            classes.contains(PseudoClassFlags::FOCUS_VISIBLE)
+        }
+        _ => focus_visible_before_window_blur,
+    }
 }
 
 impl Default for Context {
@@ -263,6 +283,7 @@ impl Context {
             hover_tracking: HashMap::new(),
             drag_hovered: Entity::null(),
             focused: Entity::root(),
+            focus_visible_before_window_blur: false,
             focus_stack: Vec::new(),
             cursor_icon_locked_by: None,
             resource_manager: ResourceManager::new(),
@@ -518,13 +539,11 @@ impl Context {
 
     /// Sets application focus to the current entity using the previous focus visibility
     pub fn focus(&mut self) {
-        let focused = self.focused;
-        let old_focus_visible = self
-            .style
-            .pseudo_classes
-            .get_mut(focused)
-            .filter(|class| class.contains(PseudoClassFlags::FOCUS_VISIBLE))
-            .is_some();
+        let old_focus_visible = inherited_focus_visibility(
+            &self.style,
+            self.focused,
+            self.focus_visible_before_window_blur,
+        );
         self.focus_with_visibility(old_focus_visible)
     }
 
@@ -652,10 +671,11 @@ impl Context {
                 // Force focus to the nearest surviving ancestor window (or root) in that case.
                 if self.focused == *entity {
                     let fallback = self.tree.get_parent_window(*entity).unwrap_or(Entity::root());
-                    let focus_visible =
-                        self.style.pseudo_classes.get_mut(*entity).is_some_and(|classes| {
-                            classes.contains(PseudoClassFlags::FOCUS_VISIBLE)
-                        });
+                    let focus_visible = inherited_focus_visibility(
+                        &self.style,
+                        *entity,
+                        self.focus_visible_before_window_blur,
+                    );
                     self.with_current(fallback, |cx| cx.update_focus(focus_visible));
                 }
             }
