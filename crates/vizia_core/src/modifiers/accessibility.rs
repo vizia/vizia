@@ -127,6 +127,20 @@ pub trait AccessibilityModifiers: internal::Modifiable {
         self
     }
 
+    /// Sets the kind of popup, such as a menu or a listbox, which the view opens.
+    ///
+    /// Assistive technologies can ask a view with a popup to expand or collapse it, so a view which sets this
+    /// must handle [`Action::Expand`] and [`Action::Collapse`] action requests, for example in a
+    /// [`WindowEvent::ActionRequest`] handler. Use together with [`expanded`](AccessibilityModifiers::expanded).
+    fn has_popup(mut self, has_popup: HasPopup) -> Self {
+        let entity = self.entity();
+
+        self.context().style.has_popup.insert(entity, has_popup);
+        self.context().style.needs_access_update(entity);
+
+        self
+    }
+
     /// Sets whether the view should be announced as selected (`true`) or not selected (`false`).
     fn accessibility_selected<U: Into<bool>>(mut self, selected: impl Res<U>) -> Self {
         let entity = self.entity();

@@ -186,6 +186,15 @@ pub(crate) fn get_access_node(
         node_builder.set_expanded(expanded);
     }
 
+    if let Some(has_popup) = cx.style.has_popup.get(entity).copied() {
+        node_builder.set_has_popup(has_popup);
+        node_builder.add_action(if has_expanded == Some(true) {
+            Action::Collapse
+        } else {
+            Action::Expand
+        });
+    }
+
     if let Some(selected) = cx.style.selected.get(entity).copied() {
         node_builder.set_selected(selected);
     }

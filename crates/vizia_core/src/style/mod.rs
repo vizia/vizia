@@ -60,7 +60,7 @@
 //! Element::new(cx).class("foo");
 //! ```
 
-use accesskit::SortDirection;
+use accesskit::{HasPopup, SortDirection};
 use hashbrown::{HashMap, HashSet};
 use indexmap::IndexMap;
 use log::warn;
@@ -273,6 +273,7 @@ pub struct Style {
     pub(crate) controls: SparseSet<String>,
     pub(crate) active_descendant: SparseSet<String>,
     pub(crate) expanded: SparseSet<bool>,
+    pub(crate) has_popup: SparseSet<HasPopup>,
     pub(crate) selected: SparseSet<bool>,
     pub(crate) multiselectable: SparseSet<bool>,
     pub(crate) sort_direction: SparseSet<SortDirection>,
@@ -3427,6 +3428,7 @@ impl Style {
         self.controls.remove(entity);
         self.active_descendant.remove(entity);
         self.expanded.remove(entity);
+        self.has_popup.remove(entity);
         self.selected.remove(entity);
         self.multiselectable.remove(entity);
         self.sort_direction.remove(entity);
