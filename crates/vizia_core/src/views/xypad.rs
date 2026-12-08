@@ -49,7 +49,8 @@ impl XYPad {
                     ($modifiers:expr, $code:expr, $name:expr, $x:expr, $y:expr) => {
                         (
                             KeyChord::new($modifiers, $code),
-                            KeymapEntry::new($name, |cx| cx.emit(XYPadEvent::Nudge($x, $y))),
+                            KeymapEntry::new($name, |cx| cx.emit(XYPadEvent::Nudge($x, $y)))
+                                .consume(),
                         )
                     };
                 }

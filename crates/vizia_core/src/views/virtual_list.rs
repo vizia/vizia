@@ -438,19 +438,20 @@ impl VirtualList {
             Keymap::from(vec![
                 (
                     KeyChord::new(Modifiers::empty(), Code::ArrowDown),
-                    KeymapEntry::new("Focus Next", |cx| cx.emit(ListEvent::FocusNext)),
+                    KeymapEntry::new("Focus Next", |cx| cx.emit(ListEvent::FocusNext)).consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::empty(), Code::ArrowUp),
-                    KeymapEntry::new("Focus Previous", |cx| cx.emit(ListEvent::FocusPrev)),
+                    KeymapEntry::new("Focus Previous", |cx| cx.emit(ListEvent::FocusPrev))
+                        .consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::empty(), Code::Home),
-                    KeymapEntry::new("Focus First", |cx| cx.emit(ListEvent::FocusFirst)),
+                    KeymapEntry::new("Focus First", |cx| cx.emit(ListEvent::FocusFirst)).consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::empty(), Code::End),
-                    KeymapEntry::new("Focus Last", |cx| cx.emit(ListEvent::FocusLast)),
+                    KeymapEntry::new("Focus Last", |cx| cx.emit(ListEvent::FocusLast)).consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::empty(), Code::Enter),
@@ -474,12 +475,14 @@ impl VirtualList {
 
                     cx.emit(KeymapEvent::InsertAction(
                         KeyChord::new(Modifiers::empty(), Code::ArrowRight),
-                        KeymapEntry::new("Focus Next", |cx| cx.emit(ListEvent::FocusNext)),
+                        KeymapEntry::new("Focus Next", |cx| cx.emit(ListEvent::FocusNext))
+                            .consume(),
                     ));
 
                     cx.emit(KeymapEvent::InsertAction(
                         KeyChord::new(Modifiers::empty(), Code::ArrowLeft),
-                        KeymapEntry::new("Focus Previous", |cx| cx.emit(ListEvent::FocusPrev)),
+                        KeymapEntry::new("Focus Previous", |cx| cx.emit(ListEvent::FocusPrev))
+                            .consume(),
                     ));
                 } else {
                     cx.emit(KeymapEvent::RemoveAction(
@@ -494,12 +497,14 @@ impl VirtualList {
 
                     cx.emit(KeymapEvent::InsertAction(
                         KeyChord::new(Modifiers::empty(), Code::ArrowDown),
-                        KeymapEntry::new("Focus Next", |cx| cx.emit(ListEvent::FocusNext)),
+                        KeymapEntry::new("Focus Next", |cx| cx.emit(ListEvent::FocusNext))
+                            .consume(),
                     ));
 
                     cx.emit(KeymapEvent::InsertAction(
                         KeyChord::new(Modifiers::empty(), Code::ArrowUp),
-                        KeymapEntry::new("Focus Previous", |cx| cx.emit(ListEvent::FocusPrev)),
+                        KeymapEntry::new("Focus Previous", |cx| cx.emit(ListEvent::FocusPrev))
+                            .consume(),
                     ));
                 }
             });
@@ -683,19 +688,20 @@ impl VirtualList {
             Keymap::from(vec![
                 (
                     KeyChord::new(Modifiers::empty(), Code::ArrowDown),
-                    KeymapEntry::new("Focus Next", |cx| cx.emit(ListEvent::FocusNext)),
+                    KeymapEntry::new("Focus Next", |cx| cx.emit(ListEvent::FocusNext)).consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::empty(), Code::ArrowUp),
-                    KeymapEntry::new("Focus Previous", |cx| cx.emit(ListEvent::FocusPrev)),
+                    KeymapEntry::new("Focus Previous", |cx| cx.emit(ListEvent::FocusPrev))
+                        .consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::empty(), Code::Home),
-                    KeymapEntry::new("Focus First", |cx| cx.emit(ListEvent::FocusFirst)),
+                    KeymapEntry::new("Focus First", |cx| cx.emit(ListEvent::FocusFirst)).consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::empty(), Code::End),
-                    KeymapEntry::new("Focus Last", |cx| cx.emit(ListEvent::FocusLast)),
+                    KeymapEntry::new("Focus Last", |cx| cx.emit(ListEvent::FocusLast)).consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::empty(), Code::Enter),
@@ -719,12 +725,14 @@ impl VirtualList {
 
                     cx.emit(KeymapEvent::InsertAction(
                         KeyChord::new(Modifiers::empty(), Code::ArrowRight),
-                        KeymapEntry::new("Focus Next", |cx| cx.emit(ListEvent::FocusNext)),
+                        KeymapEntry::new("Focus Next", |cx| cx.emit(ListEvent::FocusNext))
+                            .consume(),
                     ));
 
                     cx.emit(KeymapEvent::InsertAction(
                         KeyChord::new(Modifiers::empty(), Code::ArrowLeft),
-                        KeymapEntry::new("Focus Previous", |cx| cx.emit(ListEvent::FocusPrev)),
+                        KeymapEntry::new("Focus Previous", |cx| cx.emit(ListEvent::FocusPrev))
+                            .consume(),
                     ));
                 } else {
                     cx.emit(KeymapEvent::RemoveAction(
@@ -739,12 +747,14 @@ impl VirtualList {
 
                     cx.emit(KeymapEvent::InsertAction(
                         KeyChord::new(Modifiers::empty(), Code::ArrowDown),
-                        KeymapEntry::new("Focus Next", |cx| cx.emit(ListEvent::FocusNext)),
+                        KeymapEntry::new("Focus Next", |cx| cx.emit(ListEvent::FocusNext))
+                            .consume(),
                     ));
 
                     cx.emit(KeymapEvent::InsertAction(
                         KeyChord::new(Modifiers::empty(), Code::ArrowUp),
-                        KeymapEntry::new("Focus Previous", |cx| cx.emit(ListEvent::FocusPrev)),
+                        KeymapEntry::new("Focus Previous", |cx| cx.emit(ListEvent::FocusPrev))
+                            .consume(),
                     ));
                 }
             });

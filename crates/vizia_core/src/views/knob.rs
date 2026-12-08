@@ -160,7 +160,7 @@ impl<T: Res<f32> + 'static> View for Knob<T> {
             }
         };
 
-        event.map(|window_event, _| match window_event {
+        event.map(|window_event, meta| match window_event {
             WindowEvent::MouseDown(button) if *button == MouseButton::Left => {
                 self.is_dragging = true;
                 self.prev_drag_y = cx.mouse.left.pos_down.1;
@@ -214,11 +214,13 @@ impl<T: Res<f32> + 'static> View for Knob<T> {
             WindowEvent::KeyDown(Code::ArrowUp | Code::ArrowRight, _) => {
                 self.continuous_normal = self.value.get_value(cx);
                 move_virtual_slider(self, cx, self.continuous_normal + self.arrow_scalar);
+                meta.consume();
             }
 
             WindowEvent::KeyDown(Code::ArrowDown | Code::ArrowLeft, _) => {
                 self.continuous_normal = self.value.get_value(cx);
                 move_virtual_slider(self, cx, self.continuous_normal - self.arrow_scalar);
+                meta.consume();
             }
 
             WindowEvent::ActionRequest(action) => match action.action {
