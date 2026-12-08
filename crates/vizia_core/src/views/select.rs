@@ -106,7 +106,23 @@ impl Select {
                 })
                 .variant(ButtonVariant::Outline)
                 .width(Stretch(1.0))
+                .role(Role::ComboBox)
+                .expanded(is_open)
+                .text_value(display_text)
                 .on_press(|cx| cx.emit(PopupEvent::Open));
+
+                // Close the popup when focus moves out of the select, for example when tabbing away from the list.
+                cx.add_listener(move |select: &mut Select, cx, event| {
+                    event.map(|window_event, meta| {
+                        if let WindowEvent::FocusIn = window_event
+                            && select.is_open.get()
+                            && meta.target != cx.current()
+                            && !meta.target.is_descendant_of(cx.tree, cx.current())
+                        {
+                            select.is_open.set(false);
+                        }
+                    });
+                });
 
                 Binding::new(cx, is_open, move |cx| {
                     let is_open = is_open.get();
@@ -159,6 +175,18 @@ impl View for Select {
                     (callback)(cx, *index);
                 }
             }
+        });
+
+        event.map(|window_event, meta| match window_event {
+            // Open the list from the trigger, as for a select-only combobox.
+            WindowEvent::KeyDown(Code::ArrowDown | Code::ArrowUp, _)
+                if !self.is_open.get() && meta.target == cx.first_child() =>
+            {
+                cx.emit(PopupEvent::Open);
+                meta.consume();
+            }
+
+            _ => {}
         });
 
         event.map(|popup_event, meta| match popup_event {
@@ -230,5 +258,108 @@ impl Handle<'_, Select> {
             let max_selected = max_selected.get();
             handle.modify(|select: &mut Select| select.max_selected.set(max_selected));
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::WindowState;
+    use crate::events::EventManager;
+
+    struct Fixture {
+        cx: Context,
+        select: Entity,
+        trigger: Entity,
+        other: Entity,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let mut cx = Context::default();
+            cx.windows.insert(Entity::root(), WindowState::default());
+            let items = Signal::new(vec!["One".to_string(), "Two".to_string()]);
+            let select = Select::new(&mut cx, items, Signal::new(Some(0)), true).entity();
+            let other = Button::new(&mut cx, |cx| Label::new(cx, "Other")).entity();
+            let trigger = cx.tree.get_first_child(select).unwrap();
+            let mut fixture = Self { cx, select, trigger, other };
+            fixture.flush();
+            fixture
+        }
+
+        fn flush(&mut self) {
+            EventManager::new().flush_events(&mut self.cx, |_| {});
+        }
+
+        fn press(&mut self, code: Code) {
+            // Key presses are sent to the focused view and propagate up through its ancestors.
+            self.cx.send_event(
+                Event::new(WindowEvent::KeyDown(code, None))
+                    .origin(Entity::root())
+                    .propagate(Propagation::Up),
+            );
+            self.flush();
+        }
+
+        fn is_open(&self) -> bool {
+            self.cx.views.get(&self.select).unwrap().downcast_ref::<Select>().unwrap().is_open.get()
+        }
+    }
+
+    #[test]
+    fn arrow_keys_open_the_list_from_the_trigger() {
+        for code in [Code::ArrowDown, Code::ArrowUp] {
+            let mut fixture = Fixture::new();
+            fixture.cx.focused = fixture.trigger;
+            fixture.press(code);
+            assert!(fixture.is_open());
+        }
+    }
+
+    #[test]
+    fn arrow_keys_do_not_open_the_list_from_elsewhere() {
+        let mut fixture = Fixture::new();
+        fixture.cx.focused = fixture.other;
+        fixture.press(Code::ArrowDown);
+        assert!(!fixture.is_open());
+    }
+
+    #[test]
+    fn escape_closes_the_list_and_focuses_the_trigger() {
+        let mut fixture = Fixture::new();
+        fixture.cx.focused = fixture.trigger;
+        fixture.press(Code::ArrowDown);
+        assert!(fixture.is_open());
+
+        fixture.press(Code::Escape);
+        assert!(!fixture.is_open());
+        assert_eq!(fixture.cx.focused, fixture.trigger);
+    }
+
+    #[test]
+    fn moving_focus_out_of_the_select_closes_the_list() {
+        let mut fixture = Fixture::new();
+        fixture.cx.focused = fixture.trigger;
+        fixture.press(Code::ArrowDown);
+        assert!(fixture.is_open());
+
+        fixture.cx.focused = fixture.other;
+        fixture.cx.emit_to(fixture.other, WindowEvent::FocusIn);
+        fixture.flush();
+        assert!(!fixture.is_open());
+        assert_eq!(fixture.cx.focused, fixture.other);
+    }
+
+    #[test]
+    fn trigger_is_a_combobox_which_reports_its_open_state_and_value() {
+        let mut fixture = Fixture::new();
+        let (style, trigger) = (&fixture.cx.style, fixture.trigger);
+        assert_eq!(style.role.get(trigger), Some(&Role::ComboBox));
+        assert_eq!(style.expanded.get(trigger), Some(&false));
+        assert_eq!(style.text_value.get(trigger).map(String::as_str), Some("One"));
+
+        fixture.cx.focused = fixture.trigger;
+        fixture.press(Code::ArrowDown);
+        assert_eq!(fixture.cx.style.expanded.get(fixture.trigger), Some(&true));
     }
 }
