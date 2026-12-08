@@ -247,6 +247,7 @@ impl ViziaWindow {
             move |window: WindowContext| -> Result<ViziaWindow, HandlerError> {
                 // Taken before anything else, so it's held across everything the window builds.
                 let ui_thread = UiThreadRegistration::acquire();
+                Runtime::init_on_ui_thread();
                 let mut cx = Context::new();
 
                 cx.ignore_default_theme = ignore_default_theme;
@@ -257,6 +258,7 @@ impl ViziaWindow {
                 ViziaWindow::new(
                     ui_thread,
                     cx,
+
                     win_desc,
                     frame_policy,
                     window,
