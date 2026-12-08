@@ -107,20 +107,33 @@ impl Select {
                 .variant(ButtonVariant::Outline)
                 .width(Stretch(1.0))
                 .role(Role::ComboBox)
+                .has_popup(HasPopup::Listbox)
                 .expanded(is_open)
                 .text_value(display_text)
                 .on_press(|cx| cx.emit(PopupEvent::Open));
 
-                // Close the popup when focus moves out of the select, for example when tabbing away from the list.
                 cx.add_listener(move |select: &mut Select, cx, event| {
-                    event.map(|window_event, meta| {
-                        if let WindowEvent::FocusIn = window_event
-                            && select.is_open.get()
-                            && meta.target != cx.current()
-                            && !meta.target.is_descendant_of(cx.tree, cx.current())
-                        {
-                            select.is_open.set(false);
+                    event.map(|window_event, meta| match window_event {
+                        // Close the popup when focus moves out of the select, for example when tabbing away from the list.
+                        WindowEvent::FocusIn => {
+                            if select.is_open.get()
+                                && meta.target != cx.current()
+                                && !meta.target.is_descendant_of(cx.tree, cx.current())
+                            {
+                                select.is_open.set(false);
+                            }
                         }
+
+                        // Assistive technologies expand and collapse the trigger.
+                        WindowEvent::ActionRequest(request) if meta.target == cx.first_child() => {
+                            match request.action {
+                                Action::Expand => select.is_open.set_if_changed(true),
+                                Action::Collapse => select.is_open.set_if_changed(false),
+                                _ => {}
+                            }
+                        }
+
+                        _ => {}
                     });
                 });
 
@@ -264,6 +277,7 @@ impl Handle<'_, Select> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accessibility::IntoNode;
     use crate::context::WindowState;
     use crate::events::EventManager;
 
@@ -361,5 +375,50 @@ mod tests {
         fixture.cx.focused = fixture.trigger;
         fixture.press(Code::ArrowDown);
         assert_eq!(fixture.cx.style.expanded.get(fixture.trigger), Some(&true));
+    }
+
+    #[test]
+    fn trigger_advertises_a_listbox_popup_and_the_matching_expand_action() {
+        use crate::systems::accessibility::initial_accessibility_system;
+
+        let mut fixture = Fixture::new();
+        let node = |fixture: &mut Fixture| {
+            let id = fixture.trigger.accesskit_id();
+            let update = initial_accessibility_system(&mut fixture.cx);
+            update.nodes.into_iter().find(|(node_id, _)| *node_id == id).unwrap().1
+        };
+
+        let closed = node(&mut fixture);
+        assert_eq!(closed.has_popup(), Some(HasPopup::Listbox));
+        assert!(closed.supports_action(Action::Expand));
+        assert!(!closed.supports_action(Action::Collapse));
+
+        fixture.cx.focused = fixture.trigger;
+        fixture.press(Code::ArrowDown);
+        let open = node(&mut fixture);
+        assert!(open.supports_action(Action::Collapse));
+        assert!(!open.supports_action(Action::Expand));
+    }
+
+    #[test]
+    fn expand_and_collapse_requests_open_and_close_the_list() {
+        let mut fixture = Fixture::new();
+        let request = |fixture: &mut Fixture, action| {
+            let request = accesskit::ActionRequest {
+                action,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: fixture.trigger.accesskit_id(),
+                data: None,
+            };
+            fixture.cx.send_event(
+                Event::new(WindowEvent::ActionRequest(request)).direct(fixture.trigger),
+            );
+            fixture.flush();
+        };
+
+        request(&mut fixture, Action::Expand);
+        assert!(fixture.is_open());
+        request(&mut fixture, Action::Collapse);
+        assert!(!fixture.is_open());
     }
 }
