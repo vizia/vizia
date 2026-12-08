@@ -103,27 +103,31 @@ where
                 Keymap::from(vec![
                     (
                         KeyChord::new(Modifiers::empty(), Code::ArrowUp),
-                        KeymapEntry::new("Increment", |cx| cx.emit(SliderEvent::Increment)),
+                        KeymapEntry::new("Increment", |cx| cx.emit(SliderEvent::Increment))
+                            .consume(),
                     ),
                     (
                         KeyChord::new(Modifiers::empty(), Code::ArrowRight),
-                        KeymapEntry::new("Increment", |cx| cx.emit(SliderEvent::Increment)),
+                        KeymapEntry::new("Increment", |cx| cx.emit(SliderEvent::Increment))
+                            .consume(),
                     ),
                     (
                         KeyChord::new(Modifiers::empty(), Code::ArrowDown),
-                        KeymapEntry::new("Decrement", |cx| cx.emit(SliderEvent::Decrement)),
+                        KeymapEntry::new("Decrement", |cx| cx.emit(SliderEvent::Decrement))
+                            .consume(),
                     ),
                     (
                         KeyChord::new(Modifiers::empty(), Code::ArrowLeft),
-                        KeymapEntry::new("Decrement", |cx| cx.emit(SliderEvent::Decrement)),
+                        KeymapEntry::new("Decrement", |cx| cx.emit(SliderEvent::Decrement))
+                            .consume(),
                     ),
                     (
                         KeyChord::new(Modifiers::empty(), Code::Home),
-                        KeymapEntry::new("Set Min", |cx| cx.emit(SliderEvent::SetMin)),
+                        KeymapEntry::new("Set Min", |cx| cx.emit(SliderEvent::SetMin)).consume(),
                     ),
                     (
                         KeyChord::new(Modifiers::empty(), Code::End),
-                        KeymapEntry::new("Set Max", |cx| cx.emit(SliderEvent::SetMax)),
+                        KeymapEntry::new("Set Max", |cx| cx.emit(SliderEvent::SetMax)).consume(),
                     ),
                 ])
                 .build(cx);

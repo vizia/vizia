@@ -268,19 +268,22 @@ where
                     KeyChord::new(Modifiers::empty(), Code::Space),
                     KeymapEntry::new("Toggle Checked Focused", |cx| {
                         cx.emit(TreeViewEvent::<Id>::ToggleCheckedFocused)
-                    }),
+                    })
+                    .consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::empty(), Code::ArrowRight),
                     KeymapEntry::new("Expand Selected", |cx| {
                         cx.emit(TreeViewEvent::<Id>::ExpandFocused)
-                    }),
+                    })
+                    .consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::empty(), Code::ArrowLeft),
                     KeymapEntry::new("Collapse Focused", |cx| {
                         cx.emit(TreeViewEvent::<Id>::CollapseFocused)
-                    }),
+                    })
+                    .consume(),
                 ),
             ])
             .build(cx);

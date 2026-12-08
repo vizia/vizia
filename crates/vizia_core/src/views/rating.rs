@@ -73,14 +73,16 @@ impl View for Rating {
             }
         });
 
-        event.map(|window_event, _| match window_event {
+        event.map(|window_event, meta| match window_event {
             WindowEvent::KeyDown(code, _) => match code {
                 Code::ArrowLeft => {
                     cx.emit(RatingEvent::Decrement);
+                    meta.consume();
                 }
 
                 Code::ArrowRight => {
                     cx.emit(RatingEvent::Increment);
+                    meta.consume();
                 }
 
                 _ => {}

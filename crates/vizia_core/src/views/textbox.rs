@@ -1496,6 +1496,7 @@ where
                     };
 
                     cx.emit(TextEvent::MoveCursor(movement, cx.modifiers.shift()));
+                    meta.consume();
                 }
 
                 Code::ArrowRight => {
@@ -1517,8 +1518,11 @@ where
                     };
 
                     cx.emit(TextEvent::MoveCursor(movement, cx.modifiers.shift()));
+                    meta.consume();
                 }
 
+                // Vertical movement keys stay within the textbox, even if it has a single line,
+                // so they do not scroll a parent scrollview.
                 Code::ArrowUp => {
                     self.reset_caret_timer(cx);
                     if self.kind != TextboxKind::SingleLine {
@@ -1527,6 +1531,7 @@ where
                             cx.modifiers.shift(),
                         ));
                     }
+                    meta.consume();
                 }
 
                 Code::ArrowDown => {
@@ -1537,6 +1542,7 @@ where
                             cx.modifiers.shift(),
                         ));
                     }
+                    meta.consume();
                 }
 
                 Code::Backspace => {
@@ -1595,11 +1601,13 @@ where
                 Code::Home => {
                     self.reset_caret_timer(cx);
                     cx.emit(TextEvent::MoveCursor(Movement::LineStart, cx.modifiers.shift()));
+                    meta.consume();
                 }
 
                 Code::End => {
                     self.reset_caret_timer(cx);
                     cx.emit(TextEvent::MoveCursor(Movement::LineEnd, cx.modifiers.shift()));
+                    meta.consume();
                 }
 
                 Code::PageUp | Code::PageDown => {
@@ -1617,6 +1625,7 @@ where
                         },
                         cx.modifiers.shift(),
                     ));
+                    meta.consume();
                 }
 
                 Code::KeyA => {
