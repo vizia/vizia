@@ -163,6 +163,24 @@ mod tests {
     }
 
     #[test]
+    fn cached_resource_status_signals_outlive_the_binding_content() {
+        let mut cx = context();
+        let trigger = Signal::new(0);
+
+        Binding::new(&mut cx, trigger, move |cx| {
+            trigger.get();
+            cx.resource_status_signal("image.png");
+        });
+        trigger.set(1);
+        binding_system(&mut cx);
+
+        // The status signal is cached in the context, so it must survive the rebuild.
+        assert_eq!(cx.resource_status("image.png"), LoadingStatus::NotLoaded);
+        cx.resource_manager.set_resource_status("image.png", LoadingStatus::Loaded);
+        assert_eq!(cx.resource_status("image.png"), LoadingStatus::Loaded);
+    }
+
+    #[test]
     fn nested_binding_signals_are_disposed_when_the_outer_binding_rebuilds() {
         let mut cx = context();
         let outer = Signal::new(0);

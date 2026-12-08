@@ -834,9 +834,7 @@ impl Context {
         }
 
         let status = self.resource_manager.resource_status(&path);
-        let signal = Signal::new(status);
-        self.resource_manager.loading_status.insert(path, signal);
-        signal
+        self.resource_manager.status_signal(path, status)
     }
 
     /// Returns the current loading status for the provided resource path.
