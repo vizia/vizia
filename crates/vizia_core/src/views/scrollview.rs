@@ -101,7 +101,7 @@ pub struct ScrollView {
     pub show_horizontal_scrollbar: Signal<bool>,
     /// Whether the vertical scrollbar should be visible.
     pub show_vertical_scrollbar: Signal<bool>,
-    /// Whether the scrollview can be focused and scrolled with the keyboard while its content overflows.
+    /// Whether the scrollview can be scrolled with the keyboard, and be focused while its content overflows.
     pub keyboard_scrollable: Signal<bool>,
     direction: Signal<Direction>,
 }
@@ -490,10 +490,16 @@ impl View for ScrollView {
 
         event.map(|window_event, meta| match window_event {
             WindowEvent::KeyDown(code, _) => {
-                if meta.target != cx.current() {
+                if !self.keyboard_scrollable.get()
+                    || cx.modifiers.ctrl()
+                    || cx.modifiers.alt()
+                    || cx.modifiers.logo()
+                {
                     return;
                 }
-                if cx.modifiers.ctrl() || cx.modifiers.alt() || cx.modifiers.logo() {
+
+                // Space activates the focused view, so it only scrolls when the scrollview itself is focused.
+                if *code == Code::Space && meta.target != cx.current() {
                     return;
                 }
 
@@ -690,10 +696,15 @@ impl Handle<'_, ScrollView> {
         })
     }
 
-    /// Sets whether the scrollview can be focused and scrolled with the keyboard while its content overflows.
+    /// Sets whether the scrollview can be scrolled with the keyboard.
     ///
-    /// When focused, the arrow keys, page keys, space, and home/end keys scroll the content. This is enabled
-    /// by default, and should be disabled when a parent view already handles keyboard navigation of the content.
+    /// The arrow keys, page keys, and home/end keys scroll the content when pressed while the scrollview, or a
+    /// view inside it which does not use the key itself, has focus. Space also scrolls when the scrollview itself
+    /// has focus. While its content overflows, the scrollview can be focused so that it is reachable with the
+    /// keyboard when it contains no other focusable views.
+    ///
+    /// This is enabled by default, and should be disabled when a parent view already handles keyboard
+    /// navigation of the content.
     pub fn keyboard_scrollable(self, flag: impl Res<bool> + 'static) -> Self {
         let flag = flag.to_signal(self.cx);
         self.bind(flag, move |handle| {
@@ -737,7 +748,11 @@ mod tests {
     use super::*;
     use crate::context::WindowState;
     use crate::events::EventManager;
-    use std::sync::Mutex;
+    use std::{
+        cell::Cell,
+        rc::Rc,
+        sync::{Arc, Mutex},
+    };
 
     const OVERFLOW: (f32, f32) = (0.0, 900.0);
     const CONTAINER: (f32, f32) = (200.0, 100.0);
@@ -845,5 +860,85 @@ mod tests {
     #[test]
     fn keyboard_scrollable_can_be_disabled() {
         assert!(!is_focusable(false, 1000.0, 100.0));
+    }
+
+    /// Sends `keys` to a focused view built by `child` inside a scrollview of a 1000px tall content in a
+    /// 100px tall container, returning the vertical scroll progress reported to `on_scroll`.
+    fn child_scroll_progress(
+        keyboard_scrollable: bool,
+        child: impl FnOnce(&mut Context) -> Entity + 'static,
+        keys: &[Code],
+    ) -> Vec<f32> {
+        let mut cx = Context::default();
+        cx.windows.insert(Entity::root(), WindowState::default());
+        let progress = Arc::new(Mutex::new(Vec::new()));
+        let progress_in = progress.clone();
+        let child_entity = Rc::new(Cell::new(Entity::null()));
+        let child_entity_in = child_entity.clone();
+
+        let scrollview = ScrollView::new(&mut cx, move |cx| child_entity_in.set(child(cx)))
+            .keyboard_scrollable(keyboard_scrollable)
+            .on_scroll(move |_, _, y| progress_in.lock().unwrap().push(y))
+            .entity();
+        let view = cx.views.get_mut(&scrollview).unwrap().downcast_mut::<ScrollView>().unwrap();
+        view.inner_height.set(1000.0);
+        view.container_height.set(100.0);
+
+        cx.focused = child_entity.get();
+        for &key in keys {
+            // Key presses are sent to the focused view and propagate up through its ancestors.
+            cx.send_event(
+                Event::new(WindowEvent::KeyDown(key, None))
+                    .origin(Entity::root())
+                    .propagate(Propagation::Up),
+            );
+            EventManager::new().flush_events(&mut cx, |_| {});
+        }
+
+        let progress = progress.lock().unwrap();
+        progress.clone()
+    }
+
+    #[test]
+    fn keys_ignored_by_a_focused_child_scroll_the_scrollview() {
+        let progress = child_scroll_progress(
+            true,
+            |cx| Element::new(cx).entity(),
+            &[Code::ArrowDown, Code::End],
+        );
+        assert_eq!(progress, vec![LINE_SCROLL / 900.0, 1.0]);
+    }
+
+    #[test]
+    fn keys_used_by_a_focused_slider_do_not_scroll_the_scrollview() {
+        let progress = child_scroll_progress(
+            true,
+            |cx| Slider::new(cx, Signal::new(0.5_f32)).entity(),
+            &[Code::ArrowDown, Code::Home, Code::End],
+        );
+        assert!(progress.is_empty());
+    }
+
+    #[test]
+    fn keys_used_by_a_focused_textbox_do_not_scroll_the_scrollview() {
+        let progress = child_scroll_progress(
+            true,
+            |cx| Textbox::new(cx, Signal::new(String::from("text"))).entity(),
+            &[Code::ArrowDown, Code::Home, Code::End, Code::PageDown],
+        );
+        assert!(progress.is_empty());
+    }
+
+    #[test]
+    fn space_in_a_focused_child_does_not_scroll_the_scrollview() {
+        let progress = child_scroll_progress(true, |cx| Element::new(cx).entity(), &[Code::Space]);
+        assert!(progress.is_empty());
+    }
+
+    #[test]
+    fn keys_in_a_child_do_not_scroll_when_keyboard_scrolling_is_disabled() {
+        let progress =
+            child_scroll_progress(false, |cx| Element::new(cx).entity(), &[Code::ArrowDown]);
+        assert!(progress.is_empty());
     }
 }
