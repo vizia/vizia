@@ -9,6 +9,9 @@ chip-close-name = Remove
 ## Tab view
 tab-close-name = Close
 
+## Table
+table-sort-name = Sort by { $column }
+
 ## Calendar
 calendar-previous-month = Previous month
 calendar-next-month = Next month

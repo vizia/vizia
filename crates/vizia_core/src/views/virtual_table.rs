@@ -3,8 +3,8 @@ use std::{marker::PhantomData, ops::Deref, rc::Rc, sync::Arc};
 use crate::prelude::*;
 
 use super::{
-    TableColumn, TableSortCycle, TableSortDirection, TableSortState, table::next_sort_direction,
-    table::sort_direction_for_column,
+    TableColumn, TableSortCycle, TableSortDirection, TableSortState, table::access_sort_direction,
+    table::next_sort_direction, table::sort_direction_for_column,
 };
 
 /// A virtualized table view backed by [`VirtualList`] for large datasets.
@@ -144,22 +144,25 @@ where
                                 let header = header_content(cx, sort_direction);
 
                                 let column_key = column_key.clone();
-                                header.on_press(move |cx| {
-                                    if sortable.get() {
-                                        let current_direction = sort_direction_for_column(
-                                            sort_state.get().as_ref(),
-                                            &column_key,
-                                        );
-                                        let next_direction = next_sort_direction(
-                                            sort_cycle.get(),
-                                            current_direction,
-                                        );
-                                        cx.emit(VirtualTableEvent::RequestSort(
-                                            column_key.clone(),
-                                            next_direction,
-                                        ));
-                                    }
-                                });
+                                header
+                                    .role(Role::ColumnHeader)
+                                    .sort_direction(access_sort_direction(sort_direction))
+                                    .on_press(move |cx| {
+                                        if sortable.get() {
+                                            let current_direction = sort_direction_for_column(
+                                                sort_state.get().as_ref(),
+                                                &column_key,
+                                            );
+                                            let next_direction = next_sort_direction(
+                                                sort_cycle.get(),
+                                                current_direction,
+                                            );
+                                            cx.emit(VirtualTableEvent::RequestSort(
+                                                column_key.clone(),
+                                                next_direction,
+                                            ));
+                                        }
+                                    });
                             })
                             .class("table-header-cell")
                             .toggle_class("sortable", sortable)
@@ -181,22 +184,25 @@ where
                                     let header = header_content(cx, sort_direction);
 
                                     let column_key = column_key.clone();
-                                    header.on_press(move |cx| {
-                                        if sortable.get() {
-                                            let current_direction = sort_direction_for_column(
-                                                sort_state.get().as_ref(),
-                                                &column_key,
-                                            );
-                                            let next_direction = next_sort_direction(
-                                                sort_cycle.get(),
-                                                current_direction,
-                                            );
-                                            cx.emit(VirtualTableEvent::RequestSort(
-                                                column_key.clone(),
-                                                next_direction,
-                                            ));
-                                        }
-                                    });
+                                    header
+                                        .role(Role::ColumnHeader)
+                                        .sort_direction(access_sort_direction(sort_direction))
+                                        .on_press(move |cx| {
+                                            if sortable.get() {
+                                                let current_direction = sort_direction_for_column(
+                                                    sort_state.get().as_ref(),
+                                                    &column_key,
+                                                );
+                                                let next_direction = next_sort_direction(
+                                                    sort_cycle.get(),
+                                                    current_direction,
+                                                );
+                                                cx.emit(VirtualTableEvent::RequestSort(
+                                                    column_key.clone(),
+                                                    next_direction,
+                                                ));
+                                            }
+                                        });
                                 },
                             )
                             .class("table-header-cell")
@@ -215,6 +221,7 @@ where
                     }
                 })
                 .class("table-header-row")
+                .role(Role::Row)
                 .height(Auto)
                 .width(Stretch(1.0))
                 .min_width(Auto);
@@ -446,5 +453,30 @@ where
         self.modify(|table: &mut VirtualTable<T, V, Id, H, K>| {
             table.on_row_select = Some(Box::new(callback))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::table::test_support::*;
+    use super::*;
+    use crate::context::WindowState;
+    use accesskit::SortDirection as AccessSortDirection;
+
+    #[test]
+    fn a_virtual_table_has_a_header_row_of_column_headers_which_report_the_sort() {
+        let mut cx = Context::default();
+        cx.add_built_in_styles();
+        cx.windows.insert(Entity::root(), WindowState::default());
+        let sort =
+            TableSortState { key: "id".to_string(), direction: TableSortDirection::Descending };
+        let table =
+            VirtualTable::new(&mut cx, people(), columns(), 24.0, |person: &Person| person.id)
+                .sort_state(Signal::new(Some(sort)))
+                .entity();
+        settle(&mut cx);
+        let nodes = nodes(&mut cx, table);
+
+        assert_eq!(summary(&nodes), (vec![None, Some(AccessSortDirection::Descending)], 1, 1));
     }
 }

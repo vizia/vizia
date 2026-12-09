@@ -1,5 +1,7 @@
 use std::{ops::Deref, rc::Rc, sync::Arc};
 
+use accesskit::SortDirection as AccessSortDirection;
+
 use crate::{
     icons::{ICON_ARROWS_SORT, ICON_SORT_ASCENDING, ICON_SORT_DESCENDING},
     prelude::*,
@@ -52,6 +54,17 @@ pub(super) fn next_sort_direction(
     }
 }
 
+/// Maps the sort direction of a column to the sort direction reported to assistive technology.
+pub(super) fn access_sort_direction(
+    direction: Memo<TableSortDirection>,
+) -> Memo<Option<AccessSortDirection>> {
+    direction.map(|direction| match direction {
+        TableSortDirection::Ascending => Some(AccessSortDirection::Ascending),
+        TableSortDirection::Descending => Some(AccessSortDirection::Descending),
+        TableSortDirection::None => None,
+    })
+}
+
 type TableHeaderContent<S> = dyn Fn(&mut Context, Memo<TableSortDirection>) -> Handle<S>;
 type TableCellContent<T> = dyn Fn(&mut Context, Memo<T>);
 
@@ -85,6 +98,7 @@ where
             .build(cx, move |cx| {
                 let key = key.clone();
                 let title = title.into();
+                let sort_name = Localized::new("table-sort-name").arg("column", title.clone());
                 Label::new(cx, title)
                     .class("table-header-title")
                     .pointer_events(PointerEvents::None)
@@ -98,6 +112,7 @@ where
                 Button::new(cx, move |cx| {
                     Svg::new(cx, sort_indicator).class("table-sort-indicator")
                 })
+                .name(sort_name)
                 .variant(ButtonVariant::Text)
                 .on_press(move |cx| cx.emit(TableEvent::<K>::ToggleSort(key.clone())));
             })
@@ -402,22 +417,25 @@ where
                                 let header = header_content(cx, sort_direction);
 
                                 let column_key = column_key.clone();
-                                header.on_press(move |cx| {
-                                    if sortable.get() {
-                                        let current_direction = sort_direction_for_column(
-                                            sort_state.get().as_ref(),
-                                            &column_key,
-                                        );
-                                        let next_direction = next_sort_direction(
-                                            sort_cycle.get(),
-                                            current_direction,
-                                        );
-                                        cx.emit(TableEvent::RequestSort(
-                                            column_key.clone(),
-                                            next_direction,
-                                        ));
-                                    }
-                                });
+                                header
+                                    .role(Role::ColumnHeader)
+                                    .sort_direction(access_sort_direction(sort_direction))
+                                    .on_press(move |cx| {
+                                        if sortable.get() {
+                                            let current_direction = sort_direction_for_column(
+                                                sort_state.get().as_ref(),
+                                                &column_key,
+                                            );
+                                            let next_direction = next_sort_direction(
+                                                sort_cycle.get(),
+                                                current_direction,
+                                            );
+                                            cx.emit(TableEvent::RequestSort(
+                                                column_key.clone(),
+                                                next_direction,
+                                            ));
+                                        }
+                                    });
                             })
                             .class("table-header-cell")
                             .toggle_class("sortable", sortable)
@@ -438,22 +456,25 @@ where
                                     let header = header_content(cx, sort_direction);
 
                                     let column_key = column_key.clone();
-                                    header.on_press(move |cx| {
-                                        if sortable.get() {
-                                            let current_direction = sort_direction_for_column(
-                                                sort_state.get().as_ref(),
-                                                &column_key,
-                                            );
-                                            let next_direction = next_sort_direction(
-                                                sort_cycle.get(),
-                                                current_direction,
-                                            );
-                                            cx.emit(TableEvent::RequestSort(
-                                                column_key.clone(),
-                                                next_direction,
-                                            ));
-                                        }
-                                    });
+                                    header
+                                        .role(Role::ColumnHeader)
+                                        .sort_direction(access_sort_direction(sort_direction))
+                                        .on_press(move |cx| {
+                                            if sortable.get() {
+                                                let current_direction = sort_direction_for_column(
+                                                    sort_state.get().as_ref(),
+                                                    &column_key,
+                                                );
+                                                let next_direction = next_sort_direction(
+                                                    sort_cycle.get(),
+                                                    current_direction,
+                                                );
+                                                cx.emit(TableEvent::RequestSort(
+                                                    column_key.clone(),
+                                                    next_direction,
+                                                ));
+                                            }
+                                        });
                                 },
                             )
                             .class("table-header-cell")
@@ -471,6 +492,7 @@ where
                     }
                 })
                 .class("table-header-row")
+                .role(Role::Row)
                 .height(Auto)
                 .width(Stretch(1.0))
                 .min_width(Auto);
@@ -521,6 +543,7 @@ where
                 .on_select(move |cx, index| cx.emit(TableEvent::<K>::SelectRow(index)));
             });
         })
+        .role(Role::Table)
     }
 }
 
@@ -695,5 +718,133 @@ where
         F: 'static + Fn(&mut EventContext, Id),
     {
         self.modify(|table: &mut Table<T, V, Id, K>| table.on_row_select = Some(Box::new(callback)))
+    }
+}
+
+/// Helpers for testing the accessibility of tables.
+#[cfg(test)]
+pub(super) mod test_support {
+    use super::*;
+    use crate::accessibility::IntoNode;
+    use crate::events::EventManager;
+    use crate::systems::accessibility::initial_accessibility_system;
+
+    #[derive(Clone, PartialEq)]
+    pub struct Person {
+        pub id: usize,
+        pub name: &'static str,
+    }
+
+    pub fn columns() -> Vec<TableColumn<Person, TableHeader<String>, String>> {
+        ["name", "id"]
+            .into_iter()
+            .map(|key| {
+                TableColumn::new(
+                    key,
+                    move |cx, sort| TableHeader::new(cx, key, key, sort),
+                    |cx, row: Memo<Person>| {
+                        Label::new(cx, row.map(|person| person.name.to_string()));
+                    },
+                )
+            })
+            .collect()
+    }
+
+    pub fn people() -> Signal<Vec<Person>> {
+        Signal::new(vec![Person { id: 1, name: "Ada" }, Person { id: 2, name: "Grace" }])
+    }
+
+    pub fn settle(cx: &mut Context) {
+        for _ in 0..3 {
+            vizia_reactive::Runtime::drain_pending_work();
+            EventManager::new().flush_events(cx, |_| {});
+            crate::systems::style_system(cx);
+        }
+    }
+
+    /// The accessibility nodes of the views under `root`, in tree order.
+    pub fn nodes(cx: &mut Context, root: Entity) -> Vec<accesskit::Node> {
+        let update = initial_accessibility_system(cx);
+        let entities: Vec<Entity> = vizia_storage::TreeIterator::subtree(&cx.tree, root).collect();
+        entities
+            .into_iter()
+            .filter_map(|entity| {
+                let id = entity.accesskit_id();
+                update
+                    .nodes
+                    .iter()
+                    .find(|(node_id, _)| *node_id == id)
+                    .map(|(_, node)| node.clone())
+            })
+            .collect()
+    }
+
+    /// The (role, sort direction) of each column header, and the number of tables and header rows.
+    pub fn summary(nodes: &[accesskit::Node]) -> (Vec<Option<AccessSortDirection>>, usize, usize) {
+        let count = |role| nodes.iter().filter(|node| node.role() == role).count();
+        let headers = nodes
+            .iter()
+            .filter(|node| node.role() == Role::ColumnHeader)
+            .map(|node| node.sort_direction())
+            .collect();
+        (headers, count(Role::Table), count(Role::Row))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::*;
+    use super::*;
+    use crate::context::WindowState;
+
+    fn table(sort: Option<TableSortState<String>>) -> (Context, Entity) {
+        let mut cx = Context::default();
+        cx.add_built_in_styles();
+        cx.windows.insert(Entity::root(), WindowState::default());
+        let table = Table::new(&mut cx, people(), columns(), |person: &Person| person.id)
+            .sort_state(Signal::new(sort))
+            .selectable(Selectable::Single)
+            .selected_row_ids(Signal::new(vec![2usize]))
+            .entity();
+        settle(&mut cx);
+        (cx, table)
+    }
+
+    #[test]
+    fn a_table_has_a_header_row_of_column_headers_which_report_the_sort() {
+        let sort =
+            TableSortState { key: "name".to_string(), direction: TableSortDirection::Ascending };
+        let (mut cx, table) = table(Some(sort));
+        let nodes = nodes(&mut cx, table);
+
+        assert_eq!(summary(&nodes), (vec![Some(AccessSortDirection::Ascending), None], 1, 1));
+    }
+
+    #[test]
+    fn the_sort_buttons_of_the_headers_are_named_after_their_column() {
+        let (mut cx, table) = table(None);
+        let nodes = nodes(&mut cx, table);
+        let names: Vec<String> = nodes
+            .iter()
+            .filter(|node| node.role() == Role::Button)
+            .map(|node| node.label().unwrap_or_default().to_string())
+            .collect();
+
+        assert_eq!(names.len(), 2);
+        assert!(names[0].contains("Sort by") && names[0].contains("name"), "{names:?}");
+        assert!(names[1].contains("Sort by") && names[1].contains("id"), "{names:?}");
+    }
+
+    #[test]
+    fn selected_rows_are_selected_options_rather_than_toggled() {
+        let (mut cx, table) = table(None);
+        let nodes = nodes(&mut cx, table);
+        let options: Vec<_> = nodes
+            .iter()
+            .filter(|node| node.role() == Role::ListBoxOption)
+            .map(|node| (node.is_selected(), node.toggled()))
+            .collect();
+
+        assert_eq!(options, vec![(Some(false), None), (Some(true), None)]);
     }
 }
