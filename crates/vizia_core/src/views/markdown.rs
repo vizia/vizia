@@ -174,6 +174,7 @@ fn parse_node<'a>(
             })
             .role(Role::Link)
             .name(plain_text(node))
+            .navigable(true)
             .cursor(CursorIcon::Hand)
             .pointer_events(PointerEvents::Auto)
             .on_press(move |_| open_url(&url))
@@ -381,6 +382,50 @@ mod tests {
             vec![("Ada".to_string(), Some(0)), ("1".to_string(), Some(1))]
         );
         assert!(with_role(&nodes, Role::Splitter).iter().all(|(_, node)| node.is_hidden()));
+    }
+
+    /// Presses and releases `code` with the focus where it is.
+    fn press(cx: &mut Context, code: Code) {
+        for event in [WindowEvent::KeyDown(code, None), WindowEvent::KeyUp(code, None)] {
+            cx.send_event(Event::new(event).origin(Entity::root()).propagate(Propagation::Up));
+            EventManager::new().flush_events(cx, |_| {});
+        }
+        crate::systems::style_system(cx);
+    }
+
+    fn link(cx: &Context, markdown: Entity) -> Entity {
+        vizia_storage::TreeIterator::subtree(&cx.tree, markdown)
+            .find(|entity| cx.style.role.get(*entity) == Some(&Role::Link))
+            .unwrap()
+    }
+
+    #[test]
+    fn tab_focuses_a_link_and_enter_opens_it() {
+        let (mut cx, markdown) = markdown();
+        let link = link(&cx, markdown);
+        press(&mut cx, Code::Tab);
+        assert_eq!(cx.focused, link);
+        assert!(
+            cx.style
+                .pseudo_classes
+                .get(link)
+                .is_some_and(|classes| classes.contains(PseudoClassFlags::FOCUS_VISIBLE))
+        );
+        assert!(cx.style.background_color.get(link).is_some(), "the focused link is highlighted");
+
+        OPENED.with(|opened| opened.borrow_mut().clear());
+        press(&mut cx, Code::Enter);
+        assert_eq!(OPENED.with(|opened| opened.borrow().clone()), vec!["https://vizia.dev"]);
+    }
+
+    #[test]
+    fn shift_tab_reaches_a_link_from_the_end_of_the_document() {
+        let (mut cx, markdown) = markdown();
+        let link = link(&cx, markdown);
+
+        cx.modifiers = Modifiers::SHIFT;
+        press(&mut cx, Code::Tab);
+        assert_eq!(cx.focused, link);
     }
 
     #[test]

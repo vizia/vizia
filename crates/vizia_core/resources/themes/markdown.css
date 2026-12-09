@@ -80,6 +80,11 @@ markdown .link {
     text-decoration-line: underline;
 }
 
+/* A link is an inline span of text, so it cannot have an outline. */
+markdown .link:focus-visible {
+    background-color: #0969da40;
+}
+
 markdown .li .h1,
 markdown .li .h2,
 markdown .li .h3,

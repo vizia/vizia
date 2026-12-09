@@ -6,6 +6,15 @@ use vizia_storage::{
     DoubleEndedTreeTour, FocusTreeIterator, TourDirection, Tree, TreeExt, TreeTour,
 };
 
+/// Is the entity not displayed?
+///
+/// Text spans, such as links, are never displayed as boxes of their own as they are laid out as part of
+/// their label, so whether they are shown is up to their label.
+pub(crate) fn is_not_displayed(style: &Style, node: Entity) -> bool {
+    style.display.get(node).copied().unwrap_or_default() == Display::None
+        && !style.text_span.get(node).copied().unwrap_or_default()
+}
+
 /// Should the user be able to navigate to the entity with tab?
 pub(crate) fn is_navigatable(
     tree: &Tree<Entity>,
@@ -24,7 +33,7 @@ pub(crate) fn is_navigatable(
     }
 
     // Skip non-displayed widgets
-    if style.display.get(node).copied().unwrap_or_default() == Display::None {
+    if is_not_displayed(style, node) {
         return false;
     }
 
@@ -56,7 +65,7 @@ pub(crate) fn focus_forward(
         tree,
         DoubleEndedTreeTour::new(Some(node), Some(Entity::root())),
         |node| {
-            style.display.get(node).copied().unwrap_or_default() == Display::None
+            is_not_displayed(style, node)
             // false
         },
     )
@@ -81,7 +90,7 @@ pub(crate) fn focus_backward(
             // Check if any ancestors are not displayed.
             // TODO: Think of a better way to do thus.
             for ancestor in node.parent_iter(tree) {
-                if style.display.get(ancestor).copied().unwrap_or_default() == Display::None {
+                if is_not_displayed(style, ancestor) {
                     return true;
                 }
             }
