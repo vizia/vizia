@@ -1442,6 +1442,9 @@ impl ListItem {
             .toggle_class("focused", focused_signal)
             .focused_with_visibility(focused_signal, focus_visibility)
             .checked(selection.map(move |selection| selection.contains(&index)))
+            // An option is selected, not toggled, for assistive technology.
+            .checkable(false)
+            .selected(is_selected)
             .bind(focused_signal, move |handle| {
                 let focused = focused_signal.get();
                 if focused != is_focused {
