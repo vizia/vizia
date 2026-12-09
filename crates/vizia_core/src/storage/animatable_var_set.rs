@@ -16,7 +16,7 @@ const INHERITED_MASK: u32 = 1 << 30;
 /// - 0 - shared
 /// - 1 - inline
 #[derive(Clone, Copy, PartialEq)]
-struct DataIndex(u32);
+pub(crate) struct DataIndex(u32);
 
 impl DataIndex {
     /// Create a new data index with the first bit set to 1, indicating that
@@ -178,6 +178,24 @@ where
             self.inline_data.sparse.get(entity.index()).map_or(u32::MAX, |index| index.anim_index);
         self.inline_data.insert(entity, value);
         self.inline_data.sparse[entity.index()].anim_index = anim_index;
+    }
+
+    /// Returns the data an entity is linked to, which can be restored with [`restore_data_index`](Self::restore_data_index).
+    pub(crate) fn data_index(&self, entity: Entity) -> Option<DataIndex> {
+        self.inline_data.sparse.get(entity.index()).map(|index| index.data_index)
+    }
+
+    /// Links an entity back to shared data after a temporary inline value was removed.
+    ///
+    /// Without the link a following change of rule has no previous rule to transition from, so it would
+    /// not be animated.
+    pub(crate) fn restore_data_index(&mut self, entity: Entity, data_index: DataIndex) {
+        if !data_index.is_inline()
+            && let Some(index) = self.inline_data.sparse.get_mut(entity.index())
+            && !index.data_index.is_inline()
+        {
+            index.data_index = data_index;
+        }
     }
 
     /// Remove an entity and any inline data.

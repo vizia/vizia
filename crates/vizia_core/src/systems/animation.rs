@@ -23,7 +23,9 @@ macro_rules! process_auto_animations {
             } else {
                 // Resolve auto values against a root layout pass so wrapped text is measured using
                 // real parent constraints (especially width) rather than isolated node layout.
+                let mut linked = Vec::with_capacity(entities.len());
                 for (entity, animation, _) in entities.iter() {
+                    linked.push($property.data_index(*entity));
                     $property.stop_animation(*entity, animation.id);
                     $property.insert(*entity, Units::Auto);
                 }
@@ -38,8 +40,14 @@ macro_rules! process_auto_animations {
                     },
                 );
 
-                for (entity, mut animation, current_measured) in entities {
+                for ((entity, mut animation, current_measured), linked) in
+                    entities.into_iter().zip(linked)
+                {
                     $property.remove(entity);
+                    if let Some(linked) = linked {
+                        // Keep the entity linked to its rule so that its next change of rule transitions.
+                        $property.restore_data_index(entity, linked);
+                    }
 
                     let measured_target =
                         if let Some(bounds) = $cx.cache.relative_bounds.get(entity) {
