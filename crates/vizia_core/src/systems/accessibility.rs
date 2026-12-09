@@ -267,6 +267,11 @@ pub(crate) fn get_access_node(
         });
     }
 
+    // A link is activated by clicking it, which a view with this role must handle.
+    if role == Some(Role::Link) {
+        node_builder.add_action(Action::Click);
+    }
+
     if let Some(selected) = cx.style.selected.get(entity).copied() {
         node_builder.set_selected(selected);
     }
