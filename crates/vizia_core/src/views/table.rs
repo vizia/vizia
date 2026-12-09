@@ -368,6 +368,13 @@ where
             })
         });
 
+        let row_count = Memo::new(move |_| row_signal.with(|rows| rows.deref().len()) + 1);
+        let column_count = Memo::new(move |_| {
+            column_signal.with(|columns| {
+                columns.deref().iter().filter(|column| !column.hidden.get()).count()
+            })
+        });
+
         Self {
             rows: row_signal,
             row_id,
@@ -419,6 +426,7 @@ where
                                 let column_key = column_key.clone();
                                 header
                                     .role(Role::ColumnHeader)
+                                    .column_index(column_index)
                                     .sort_direction(access_sort_direction(sort_direction))
                                     .on_press(move |cx| {
                                         if sortable.get() {
@@ -458,6 +466,7 @@ where
                                     let column_key = column_key.clone();
                                     header
                                         .role(Role::ColumnHeader)
+                                        .column_index(column_index)
                                         .sort_direction(access_sort_direction(sort_direction))
                                         .on_press(move |cx| {
                                             if sortable.get() {
@@ -493,11 +502,16 @@ where
                 })
                 .class("table-header-row")
                 .role(Role::Row)
+                .row_index(0usize)
                 .height(Auto)
                 .width(Stretch(1.0))
                 .min_width(Auto);
 
                 List::new(cx, row_signal, move |cx, row_index, row| {
+                    // The list item is the row; the header row is row 0.
+                    let row_entity = cx.current();
+                    cx.style.row_index.insert(row_entity, row_index + 1);
+                    cx.style.needs_access_update(row_entity);
                     HStack::new(cx, |cx| {
                         for (column_index, column) in body_columns.iter().enumerate() {
                             let width_signal = column.width;
@@ -510,6 +524,8 @@ where
                                     cell_content(cx, row.map(|value| value.clone()));
                                 })
                                 .class("table-cell")
+                                .role(Role::Cell)
+                                .column_index(column_index)
                                 .width(Stretch(1.0))
                                 .min_width(Auto)
                                 .height(Auto);
@@ -518,6 +534,8 @@ where
                                     cell_content(cx, row.map(|value| value.clone()));
                                 })
                                 .class("table-cell")
+                                .role(Role::Cell)
+                                .column_index(column_index)
                                 .width(width_signal.map(|value| Pixels(*value)))
                                 .min_width(min_width.map(|value| Pixels(*value)))
                                 .height(Auto);
@@ -537,6 +555,8 @@ where
                 .height(Stretch(1.0))
                 .min_height(Auto)
                 .class("table-body")
+                .role(Role::RowGroup)
+                .item_role(Role::Row)
                 .selection(selected_indices)
                 .selectable(selectable)
                 .selection_follows_focus(selection_follows_focus)
@@ -544,6 +564,8 @@ where
             });
         })
         .role(Role::Table)
+        .row_count(row_count)
+        .column_count(column_count)
     }
 }
 
@@ -789,6 +811,42 @@ pub(super) mod test_support {
             .collect();
         (headers, count(Role::Table), count(Role::Row))
     }
+
+    /// What a table reports to assistive technology about the position of its rows and cells.
+    #[derive(Debug, PartialEq)]
+    pub struct Positions {
+        /// The index of each row, including the header row.
+        pub rows: Vec<Option<usize>>,
+        /// The column index of each header.
+        pub headers: Vec<Option<usize>>,
+        /// The column index of each body cell.
+        pub cells: Vec<Option<usize>>,
+        /// The row and column count of the table.
+        pub counts: (Option<usize>, Option<usize>),
+    }
+
+    pub fn positions(nodes: &[accesskit::Node]) -> Positions {
+        let indices = |role, index: fn(&accesskit::Node) -> Option<usize>| {
+            nodes.iter().filter(|node| node.role() == role).map(index).collect::<Vec<_>>()
+        };
+        let table = nodes.iter().find(|node| node.role() == Role::Table).unwrap();
+        Positions {
+            rows: indices(Role::Row, |node| node.row_index()),
+            headers: indices(Role::ColumnHeader, |node| node.column_index()),
+            cells: indices(Role::Cell, |node| node.column_index()),
+            counts: (table.row_count(), table.column_count()),
+        }
+    }
+
+    /// The positions of a table of `people()` and `columns()`.
+    pub fn expected_positions() -> Positions {
+        Positions {
+            rows: vec![Some(0), Some(1), Some(2)],
+            headers: vec![Some(0), Some(1)],
+            cells: vec![Some(0), Some(1), Some(0), Some(1)],
+            counts: (Some(3), Some(2)),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -817,7 +875,7 @@ mod tests {
         let (mut cx, table) = table(Some(sort));
         let nodes = nodes(&mut cx, table);
 
-        assert_eq!(summary(&nodes), (vec![Some(AccessSortDirection::Ascending), None], 1, 1));
+        assert_eq!(summary(&nodes), (vec![Some(AccessSortDirection::Ascending), None], 1, 3));
     }
 
     #[test]
@@ -836,15 +894,23 @@ mod tests {
     }
 
     #[test]
-    fn selected_rows_are_selected_options_rather_than_toggled() {
+    fn selected_rows_are_selected_rather_than_toggled() {
         let (mut cx, table) = table(None);
         let nodes = nodes(&mut cx, table);
         let options: Vec<_> = nodes
             .iter()
-            .filter(|node| node.role() == Role::ListBoxOption)
+            .filter(|node| node.role() == Role::Row && node.row_index() != Some(0))
             .map(|node| (node.is_selected(), node.toggled()))
             .collect();
 
         assert_eq!(options, vec![(Some(false), None), (Some(true), None)]);
+    }
+
+    #[test]
+    fn rows_and_cells_report_their_position_in_the_table() {
+        let (mut cx, table) = table(None);
+        let nodes = nodes(&mut cx, table);
+
+        assert_eq!(positions(&nodes), expected_positions());
     }
 }

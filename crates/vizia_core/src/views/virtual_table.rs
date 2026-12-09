@@ -96,6 +96,13 @@ where
             })
         });
 
+        let row_count = Memo::new(move |_| row_signal.with(|rows| rows.deref().len()) + 1);
+        let column_count = Memo::new(move |_| {
+            column_signal.with(|columns| {
+                columns.deref().iter().filter(|column| !column.hidden.get()).count()
+            })
+        });
+
         Self {
             rows: row_signal,
             _header: PhantomData,
@@ -146,6 +153,7 @@ where
                                 let column_key = column_key.clone();
                                 header
                                     .role(Role::ColumnHeader)
+                                    .column_index(column_index)
                                     .sort_direction(access_sort_direction(sort_direction))
                                     .on_press(move |cx| {
                                         if sortable.get() {
@@ -186,6 +194,7 @@ where
                                     let column_key = column_key.clone();
                                     header
                                         .role(Role::ColumnHeader)
+                                        .column_index(column_index)
                                         .sort_direction(access_sort_direction(sort_direction))
                                         .on_press(move |cx| {
                                             if sortable.get() {
@@ -222,11 +231,16 @@ where
                 })
                 .class("table-header-row")
                 .role(Role::Row)
+                .row_index(0usize)
                 .height(Auto)
                 .width(Stretch(1.0))
                 .min_width(Auto);
 
                 VirtualList::new(cx, row_signal, item_height, move |cx, row_index, row| {
+                    // The list item is the row; the header row is row 0.
+                    let row_entity = cx.current();
+                    cx.style.row_index.insert(row_entity, row_index + 1);
+                    cx.style.needs_access_update(row_entity);
                     HStack::new(cx, |cx| {
                         column_signal.with(|columns| {
                             let visible_columns = columns
@@ -246,6 +260,8 @@ where
                                         cell_content(cx, row.map(|value| value.clone()));
                                     })
                                     .class("table-cell")
+                                    .role(Role::Cell)
+                                    .column_index(column_index)
                                     .width(Stretch(1.0))
                                     .min_width(Auto)
                                     .height(Percentage(100.0));
@@ -254,6 +270,8 @@ where
                                         cell_content(cx, row.map(|value| value.clone()));
                                     })
                                     .class("table-cell")
+                                    .role(Role::Cell)
+                                    .column_index(column_index)
                                     .width(width_signal.map(|value| Pixels(*value)))
                                     .min_width(min_width.map(|value| Pixels(*value)))
                                     .height(Percentage(100.0));
@@ -274,6 +292,8 @@ where
                 .height(Stretch(1.0))
                 .min_height(Auto)
                 .class("table-body")
+                .role(Role::RowGroup)
+                .item_role(Role::Row)
                 .selection(selected_indices)
                 .selectable(selectable)
                 .selection_follows_focus(selection_follows_focus)
@@ -282,6 +302,8 @@ where
         })
         .class("table")
         .role(Role::Table)
+        .row_count(row_count)
+        .column_count(column_count)
     }
 }
 
@@ -477,6 +499,20 @@ mod tests {
         settle(&mut cx);
         let nodes = nodes(&mut cx, table);
 
-        assert_eq!(summary(&nodes), (vec![None, Some(AccessSortDirection::Descending)], 1, 1));
+        assert_eq!(summary(&nodes), (vec![None, Some(AccessSortDirection::Descending)], 1, 3));
+    }
+
+    #[test]
+    fn rows_and_cells_report_their_position_in_the_table() {
+        let mut cx = Context::default();
+        cx.add_built_in_styles();
+        cx.windows.insert(Entity::root(), WindowState::default());
+        let table =
+            VirtualTable::new(&mut cx, people(), columns(), 24.0, |person: &Person| person.id)
+                .entity();
+        settle(&mut cx);
+        let nodes = nodes(&mut cx, table);
+
+        assert_eq!(positions(&nodes), expected_positions());
     }
 }
