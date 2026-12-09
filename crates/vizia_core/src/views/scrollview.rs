@@ -4,8 +4,6 @@ use accesskit::{ActionData, ScrollUnit};
 
 use crate::prelude::*;
 
-pub(crate) const SCROLL_SENSITIVITY: f32 = 20.0;
-
 /// The distance in pixels scrolled by an arrow key press, or by a single item scroll action.
 const LINE_SCROLL: f32 = 40.0;
 /// The fraction of the visible area scrolled by a page key press.
@@ -616,12 +614,13 @@ impl View for ScrollView {
             WindowEvent::MouseScroll(x, y) => {
                 cx.set_active(true);
                 let (x, y) = if cx.modifiers.shift() { (-*y, -*x) } else { (-*x, -*y) };
+                let scroll_speed = cx.environment().scroll_speed.get();
 
                 // What percentage of the negative space does this cross?
                 if x != 0.0 && self.inner_width.get() > self.container_width.get() {
                     let negative_space = self.inner_width.get() - self.container_width.get();
                     if negative_space != 0.0 {
-                        let logical_delta = x * SCROLL_SENSITIVITY / negative_space;
+                        let logical_delta = x * scroll_speed / negative_space;
                         cx.emit(ScrollEvent::ScrollX(logical_delta));
                     }
                     // Prevent event propagating to ancestor scrollviews.
@@ -630,7 +629,7 @@ impl View for ScrollView {
                 if y != 0.0 && self.inner_height.get() > self.container_height.get() {
                     let negative_space = self.inner_height.get() - self.container_height.get();
                     if negative_space != 0.0 {
-                        let logical_delta = y * SCROLL_SENSITIVITY / negative_space;
+                        let logical_delta = y * scroll_speed / negative_space;
                         cx.emit(ScrollEvent::ScrollY(logical_delta));
                     }
                     // Prevent event propagating to ancestor scrollviews.
@@ -801,8 +800,16 @@ mod tests {
     /// Sends `events` to the focused scrollview of a 1000px tall content in a 100px tall container,
     /// returning the vertical scroll progress reported to `on_scroll` after each event.
     fn scroll_progress(events: Vec<WindowEvent>) -> Vec<f32> {
+        scroll_progress_with_speed(None, events)
+    }
+
+    fn scroll_progress_with_speed(scroll_speed: Option<f32>, events: Vec<WindowEvent>) -> Vec<f32> {
         let mut cx = Context::default();
         cx.windows.insert(Entity::root(), WindowState::default());
+        if let Some(scroll_speed) = scroll_speed {
+            cx.emit(EnvironmentEvent::SetScrollSpeed(scroll_speed));
+            EventManager::new().flush_events(&mut cx, |_| {});
+        }
         let progress = Arc::new(Mutex::new(Vec::new()));
         let progress_in = progress.clone();
 
@@ -813,8 +820,9 @@ mod tests {
         view.inner_height.set(1000.0);
         view.container_height.set(100.0);
 
-        // Key events are sent to the focused view.
+        // Key events are sent to the focused view, and wheel events to the hovered view.
         cx.focused = entity;
+        cx.hovered = entity;
 
         for event in events {
             cx.emit_to(entity, event);
@@ -823,6 +831,25 @@ mod tests {
 
         let progress = progress.lock().unwrap();
         progress.clone()
+    }
+
+    #[test]
+    fn a_wheel_notch_scrolls_the_configured_distance() {
+        // The vertical wheel delta is inverted, so scrolling down is a negative delta. The progress
+        // reported is the position, so the second half notch adds to the first notch.
+        let wheel = vec![WindowEvent::MouseScroll(0.0, -1.0), WindowEvent::MouseScroll(0.0, -0.5)];
+        let assert_close = |actual: Vec<f32>, expected: [f32; 2]| {
+            assert_eq!(actual.len(), 2);
+            for (actual, expected) in actual.into_iter().zip(expected) {
+                assert!((actual - expected).abs() < 1e-5, "{actual} != {expected}");
+            }
+        };
+
+        assert_close(scroll_progress(wheel.clone()), [60.0 / 900.0, 90.0 / 900.0]);
+        assert_close(
+            scroll_progress_with_speed(Some(180.0), wheel),
+            [180.0 / 900.0, 270.0 / 900.0],
+        );
     }
 
     #[test]
