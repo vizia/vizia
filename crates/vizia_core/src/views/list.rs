@@ -59,6 +59,8 @@ pub struct List {
     selection_follows_focus: Signal<bool>,
     /// Whether pressing Space should select the focused item.
     space_selects_focused: Signal<bool>,
+    /// Whether setting the selection also focuses the selected item when no item has focus.
+    selection_sets_focus: Signal<bool>,
     /// Minimum number of selected items.
     min_selected: Signal<usize>,
     /// Maximum number of selected items.
@@ -577,6 +579,7 @@ impl List {
             focused,
             selection_follows_focus: Signal::new(false),
             space_selects_focused: Signal::new(true),
+            selection_sets_focus: Signal::new(true),
             min_selected,
             max_selected,
             orientation,
@@ -770,6 +773,7 @@ impl List {
             focused,
             selection_follows_focus: Signal::new(false),
             space_selects_focused: Signal::new(true),
+            selection_sets_focus: Signal::new(true),
             min_selected,
             max_selected,
             orientation,
@@ -1157,6 +1161,13 @@ pub trait ListModifiers: Sized {
         flag: impl Res<U> + 'static,
     ) -> Self;
 
+    /// Sets whether setting the selection also focuses the selected item when no item has focus.
+    ///
+    /// This is enabled by default. Disable it for a list which shows a selection while keyboard focus
+    /// stays elsewhere, such as the options of a combobox whose textbox keeps focus. This must be set
+    /// before the selection.
+    fn selection_sets_focus(self, flag: bool) -> Self;
+
     /// Sets the orientation of the list.
     fn horizontal<U: Into<bool> + Clone + 'static>(self, horizontal: impl Res<U> + 'static)
     -> Self;
@@ -1206,9 +1217,13 @@ impl ListModifiers for Handle<'_, List> {
                         selection.insert(idx);
                     }
 
-                    let focused = previous_focused
-                        .filter(|idx| *idx < list.num_items)
-                        .or_else(|| selection.iter().next_back().copied());
+                    let focused =
+                        previous_focused.filter(|idx| *idx < list.num_items).or_else(|| {
+                            list.selection_sets_focus
+                                .get()
+                                .then(|| selection.iter().next_back().copied())
+                                .flatten()
+                        });
 
                     list.selection.set(selection);
                     list.focused.set(focused);
@@ -1301,6 +1316,10 @@ impl ListModifiers for Handle<'_, List> {
             let s = space_selects_focused.into();
             handle.modify(|list: &mut List| list.space_selects_focused.set(s));
         })
+    }
+
+    fn selection_sets_focus(self, flag: bool) -> Self {
+        self.modify(|list| list.selection_sets_focus.set(flag))
     }
 
     fn horizontal<U: Into<bool> + Clone + 'static>(
@@ -1534,6 +1553,37 @@ mod tests {
         }
 
         (focused.take(), selected.take())
+    }
+
+    /// Returns the focused index of a list of three items after its selection is set to the second item.
+    fn focused_after_selecting_second_item(selection_sets_focus: bool) -> Option<usize> {
+        use crate::context::WindowState;
+        use crate::events::EventManager;
+
+        let mut cx = Context::default();
+        cx.windows.insert(Entity::root(), WindowState::default());
+
+        let list = Signal::new(vec![0u32, 1, 2]);
+        let list_entity = List::new(&mut cx, list, |cx, _, item| {
+            Label::new(cx, item);
+        })
+        .selectable(Selectable::Single)
+        .selection_sets_focus(selection_sets_focus)
+        .selection(Signal::new(vec![1usize]))
+        .entity();
+        EventManager::new().flush_events(&mut cx, |_| {});
+
+        cx.views.get(&list_entity).unwrap().downcast_ref::<List>().unwrap().focused.get()
+    }
+
+    #[test]
+    fn setting_the_selection_focuses_the_selected_item_by_default() {
+        assert_eq!(focused_after_selecting_second_item(true), Some(1));
+    }
+
+    #[test]
+    fn setting_the_selection_does_not_focus_an_item_when_disabled() {
+        assert_eq!(focused_after_selecting_second_item(false), None);
     }
 
     #[test]
