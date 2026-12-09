@@ -4,7 +4,7 @@ use crate::prelude::*;
 
 use super::{
     TableColumn, TableSortCycle, TableSortDirection, TableSortState, table::access_sort_direction,
-    table::next_sort_direction, table::sort_direction_for_column,
+    table::grid_role, table::next_sort_direction, table::sort_direction_for_column,
 };
 
 /// A virtualized table view backed by [`VirtualList`] for large datasets.
@@ -103,7 +103,7 @@ where
             })
         });
 
-        Self {
+        let table = Self {
             rows: row_signal,
             _header: PhantomData,
             row_id,
@@ -256,21 +256,29 @@ where
                                 let is_last_column = column_index + 1 == visible_columns.len();
 
                                 if is_last_column {
-                                    VStack::new(cx, move |cx| {
-                                        cell_content(cx, row.map(|value| value.clone()));
-                                    })
-                                    .class("table-cell")
-                                    .role(Role::Cell)
+                                    grid_role(
+                                        VStack::new(cx, move |cx| {
+                                            cell_content(cx, row.map(|value| value.clone()));
+                                        })
+                                        .class("table-cell"),
+                                        selectable,
+                                        Role::GridCell,
+                                        Role::Cell,
+                                    )
                                     .column_index(column_index)
                                     .width(Stretch(1.0))
                                     .min_width(Auto)
                                     .height(Percentage(100.0));
                                 } else {
-                                    VStack::new(cx, move |cx| {
-                                        cell_content(cx, row.map(|value| value.clone()));
-                                    })
-                                    .class("table-cell")
-                                    .role(Role::Cell)
+                                    grid_role(
+                                        VStack::new(cx, move |cx| {
+                                            cell_content(cx, row.map(|value| value.clone()));
+                                        })
+                                        .class("table-cell"),
+                                        selectable,
+                                        Role::GridCell,
+                                        Role::Cell,
+                                    )
                                     .column_index(column_index)
                                     .width(width_signal.map(|value| Pixels(*value)))
                                     .min_width(min_width.map(|value| Pixels(*value)))
@@ -300,10 +308,11 @@ where
                 .on_select(move |cx, index| cx.emit(VirtualTableEvent::<K>::SelectRow(index)));
             });
         })
-        .class("table")
-        .role(Role::Table)
-        .row_count(row_count)
-        .column_count(column_count)
+        .class("table");
+
+        grid_role(table, selectable, Role::Grid, Role::Table)
+            .row_count(row_count)
+            .column_count(column_count)
     }
 }
 
@@ -500,6 +509,24 @@ mod tests {
         let nodes = nodes(&mut cx, table);
 
         assert_eq!(summary(&nodes), (vec![None, Some(AccessSortDirection::Descending)], 1, 3));
+    }
+
+    #[test]
+    fn a_virtual_table_is_a_grid_of_grid_cells_only_when_its_rows_are_selectable() {
+        let roles = |selectable| {
+            let mut cx = Context::default();
+            cx.add_built_in_styles();
+            cx.windows.insert(Entity::root(), WindowState::default());
+            let table =
+                VirtualTable::new(&mut cx, people(), columns(), 24.0, |person: &Person| person.id)
+                    .selectable(selectable)
+                    .entity();
+            settle(&mut cx);
+            table_roles(&nodes(&mut cx, table))
+        };
+
+        assert_eq!(roles(Selectable::None), (Role::Table, vec![Role::Cell; 4]));
+        assert_eq!(roles(Selectable::Single), (Role::Grid, vec![Role::GridCell; 4]));
     }
 
     #[test]
