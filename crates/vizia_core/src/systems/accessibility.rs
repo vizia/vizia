@@ -297,6 +297,22 @@ pub(crate) fn get_access_node(
         node_builder.set_position_in_set(position_in_set);
     }
 
+    if let Some(row_count) = cx.style.row_count.get(entity).copied() {
+        node_builder.set_row_count(row_count);
+    }
+
+    if let Some(column_count) = cx.style.column_count.get(entity).copied() {
+        node_builder.set_column_count(column_count);
+    }
+
+    if let Some(row_index) = cx.style.row_index.get(entity).copied() {
+        node_builder.set_row_index(row_index);
+    }
+
+    if let Some(column_index) = cx.style.column_index.get(entity).copied() {
+        node_builder.set_column_index(column_index);
+    }
+
     if let Some(orientation) = cx.style.orientation.get(entity).copied() {
         let orientation = match orientation {
             Orientation::Horizontal => AccessOrientation::Horizontal,
