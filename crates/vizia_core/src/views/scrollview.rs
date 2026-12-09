@@ -488,10 +488,15 @@ impl View for ScrollView {
 
         event.map(|window_event, meta| match window_event {
             WindowEvent::KeyDown(code, _) => {
+                // Ctrl+Home and Ctrl+End are the usual way to jump to the start and end of a document.
+                let jump_to_end = cx.modifiers.ctrl()
+                    && !cx.modifiers.alt()
+                    && !cx.modifiers.logo()
+                    && matches!(code, Code::Home | Code::End);
+
                 if !self.keyboard_scrollable.get()
-                    || cx.modifiers.ctrl()
-                    || cx.modifiers.alt()
-                    || cx.modifiers.logo()
+                    || (!jump_to_end
+                        && (cx.modifiers.ctrl() || cx.modifiers.alt() || cx.modifiers.logo()))
                 {
                     return;
                 }
@@ -506,6 +511,20 @@ impl View for ScrollView {
                 {
                     self.apply_scroll(cx, scroll);
                     meta.consume();
+                }
+            }
+
+            WindowEvent::MouseDown(MouseButton::Left) => {
+                // Clicking content which cannot be focused focuses the scrollview, so that keys and
+                // wheel events sent by assistive technology afterwards scroll it.
+                let (overflow_x, overflow_y) = self.overflow();
+                if self.keyboard_scrollable.get()
+                    && (overflow_x > 0.0 || overflow_y > 0.0)
+                    && !cx.is_disabled()
+                    && cx.focused() != cx.current()
+                    && !cx.focused().is_descendant_of(cx.tree, cx.current())
+                {
+                    cx.focus_with_visibility(false);
                 }
             }
 
@@ -800,16 +819,16 @@ mod tests {
     /// Sends `events` to the focused scrollview of a 1000px tall content in a 100px tall container,
     /// returning the vertical scroll progress reported to `on_scroll` after each event.
     fn scroll_progress(events: Vec<WindowEvent>) -> Vec<f32> {
-        scroll_progress_with_speed(None, events)
+        scroll_progress_with(|_, _| {}, events)
     }
 
-    fn scroll_progress_with_speed(scroll_speed: Option<f32>, events: Vec<WindowEvent>) -> Vec<f32> {
+    /// Like [`scroll_progress`], with a `setup` run on the context and the scrollview before the events.
+    fn scroll_progress_with(
+        setup: impl FnOnce(&mut Context, Entity),
+        events: Vec<WindowEvent>,
+    ) -> Vec<f32> {
         let mut cx = Context::default();
         cx.windows.insert(Entity::root(), WindowState::default());
-        if let Some(scroll_speed) = scroll_speed {
-            cx.emit(EnvironmentEvent::SetScrollSpeed(scroll_speed));
-            EventManager::new().flush_events(&mut cx, |_| {});
-        }
         let progress = Arc::new(Mutex::new(Vec::new()));
         let progress_in = progress.clone();
 
@@ -823,6 +842,7 @@ mod tests {
         // Key events are sent to the focused view, and wheel events to the hovered view.
         cx.focused = entity;
         cx.hovered = entity;
+        setup(&mut cx, entity);
 
         for event in events {
             cx.emit_to(entity, event);
@@ -846,10 +866,51 @@ mod tests {
         };
 
         assert_close(scroll_progress(wheel.clone()), [60.0 / 900.0, 90.0 / 900.0]);
-        assert_close(
-            scroll_progress_with_speed(Some(180.0), wheel),
-            [180.0 / 900.0, 270.0 / 900.0],
+        let faster = |cx: &mut Context, _| {
+            cx.emit(EnvironmentEvent::SetScrollSpeed(180.0));
+            EventManager::new().flush_events(cx, |_| {});
+        };
+        assert_close(scroll_progress_with(faster, wheel), [180.0 / 900.0, 270.0 / 900.0]);
+    }
+
+    #[test]
+    fn ctrl_home_and_ctrl_end_scroll_to_the_start_and_end() {
+        let ctrl = |cx: &mut Context, _| cx.modifiers = Modifiers::CTRL;
+        let progress = scroll_progress_with(
+            ctrl,
+            vec![WindowEvent::KeyDown(Code::End, None), WindowEvent::KeyDown(Code::Home, None)],
         );
+        assert_eq!(progress, vec![1.0, 0.0]);
+
+        // Other keys with Ctrl are left for shortcuts.
+        let ctrl = |cx: &mut Context, _| cx.modifiers = Modifiers::CTRL;
+        let progress = scroll_progress_with(ctrl, vec![WindowEvent::KeyDown(Code::PageDown, None)]);
+        assert!(progress.is_empty());
+    }
+
+    #[test]
+    fn clicking_content_which_cannot_be_focused_focuses_the_scrollview() {
+        let mut cx = Context::default();
+        cx.windows.insert(Entity::root(), WindowState::default());
+        let child = Rc::new(Cell::new(Entity::null()));
+        let child_in = child.clone();
+        let entity = ScrollView::new(&mut cx, move |cx| {
+            child_in.set(Element::new(cx).entity());
+        })
+        .entity();
+        let child = child.get();
+        let view = cx.views.get_mut(&entity).unwrap().downcast_mut::<ScrollView>().unwrap();
+        view.inner_height.set(1000.0);
+        view.container_height.set(100.0);
+        EventManager::new().flush_events(&mut cx, |_| {});
+
+        // Another view has focus and the click lands on content inside the scrollview.
+        let other = Element::new(&mut cx).navigable(true).entity();
+        cx.focused = other;
+        cx.hovered = child;
+        cx.emit_to(child, WindowEvent::MouseDown(MouseButton::Left));
+        EventManager::new().flush_events(&mut cx, |_| {});
+        assert_eq!(cx.focused, entity);
     }
 
     #[test]
