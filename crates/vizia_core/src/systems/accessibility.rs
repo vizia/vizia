@@ -254,6 +254,12 @@ pub(crate) fn get_access_node(
 
     if let Some(has_popup) = cx.style.has_popup.get(entity).copied() {
         node_builder.set_has_popup(has_popup);
+    }
+
+    // A button which reports an expanded state is a disclosure button, such as a collapsible header.
+    if cx.style.has_popup.get(entity).is_some()
+        || (role == Some(Role::Button) && has_expanded.is_some())
+    {
         node_builder.add_action(if has_expanded == Some(true) {
             Action::Collapse
         } else {
