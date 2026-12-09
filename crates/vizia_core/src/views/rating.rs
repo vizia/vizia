@@ -24,6 +24,20 @@ impl Rating {
         let local_rating = Signal::new(rating.get());
         Self { rating: local_rating, max_rating, on_change: None }
             .build(cx, |cx| {
+                Keymap::from(vec![
+                    (
+                        KeyChord::new(Modifiers::empty(), Code::ArrowLeft),
+                        KeymapEntry::new("Decrease Rating", |cx| cx.emit(RatingEvent::Decrement))
+                            .consume(),
+                    ),
+                    (
+                        KeyChord::new(Modifiers::empty(), Code::ArrowRight),
+                        KeymapEntry::new("Increase Rating", |cx| cx.emit(RatingEvent::Increment))
+                            .consume(),
+                    ),
+                ])
+                .build(cx);
+
                 for i in 1..max_rating + 1 {
                     Svg::new(cx, ICON_STAR_FILLED)
                         // .navigable(true)
@@ -72,24 +86,6 @@ impl View for Rating {
                 cx.emit(RatingEvent::EmitRating);
             }
         });
-
-        event.map(|window_event, meta| match window_event {
-            WindowEvent::KeyDown(code, _) => match code {
-                Code::ArrowLeft => {
-                    cx.emit(RatingEvent::Decrement);
-                    meta.consume();
-                }
-
-                Code::ArrowRight => {
-                    cx.emit(RatingEvent::Increment);
-                    meta.consume();
-                }
-
-                _ => {}
-            },
-
-            _ => {}
-        });
     }
 }
 
@@ -100,5 +96,58 @@ impl Handle<'_, Rating> {
         F: 'static + Fn(&mut EventContext, u32),
     {
         self.modify(|rating| rating.on_change = Some(Box::new(callback)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::WindowState;
+    use crate::events::EventManager;
+    use std::{cell::RefCell, rc::Rc};
+
+    /// Presses `code` with the rating focused, returning the ratings reported to `on_change`.
+    fn press(codes: &[(Code, Modifiers)]) -> Vec<u32> {
+        let mut cx = Context::default();
+        cx.windows.insert(Entity::root(), WindowState::default());
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let changes_in = changes.clone();
+        let rating = Rating::new(&mut cx, 5, Signal::new(2u32))
+            .on_change(move |_, rating| changes_in.borrow_mut().push(rating))
+            .entity();
+        cx.focused = rating;
+
+        for (code, modifiers) in codes {
+            cx.modifiers = *modifiers;
+            cx.send_event(
+                Event::new(WindowEvent::KeyDown(*code, None))
+                    .origin(Entity::root())
+                    .propagate(Propagation::Up),
+            );
+            EventManager::new().flush_events(&mut cx, |_| {});
+        }
+
+        let changes = changes.borrow();
+        changes.clone()
+    }
+
+    #[test]
+    fn arrow_keys_change_the_rating_and_wrap_around() {
+        let none = Modifiers::empty();
+        assert_eq!(press(&[(Code::ArrowRight, none), (Code::ArrowRight, none)]), vec![3, 4]);
+        assert_eq!(press(&[(Code::ArrowLeft, none), (Code::ArrowLeft, none)]), vec![1, 0]);
+        // Decreasing from zero wraps to the maximum, and increasing from the maximum to zero.
+        assert_eq!(
+            press(&[(Code::ArrowLeft, none), (Code::ArrowLeft, none), (Code::ArrowLeft, none)]),
+            vec![1, 0, 5]
+        );
+    }
+
+    #[test]
+    fn other_keys_and_modified_arrows_leave_the_rating_alone() {
+        assert!(
+            press(&[(Code::ArrowUp, Modifiers::empty()), (Code::ArrowRight, Modifiers::CTRL)])
+                .is_empty()
+        );
     }
 }
