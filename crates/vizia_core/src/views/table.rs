@@ -54,6 +54,22 @@ pub(super) fn next_sort_direction(
     }
 }
 
+/// Gives a view of a table the `interactive` role when the rows are selectable, since the table is then a grid
+/// that the user navigates, and the `static_role` otherwise.
+pub(super) fn grid_role<V: View>(
+    handle: Handle<V>,
+    selectable: Signal<Selectable>,
+    interactive: Role,
+    static_role: Role,
+) -> Handle<V> {
+    handle.bind(selectable, move |handle| {
+        let role = if selectable.get() == Selectable::None { static_role } else { interactive };
+        let entity = handle.entity();
+        handle.cx.style.role.insert(entity, role);
+        handle.cx.style.needs_access_update(entity);
+    })
+}
+
 /// Maps the sort direction of a column to the sort direction reported to assistive technology.
 pub(super) fn access_sort_direction(
     direction: Memo<TableSortDirection>,
@@ -375,7 +391,7 @@ where
             })
         });
 
-        Self {
+        let table = Self {
             rows: row_signal,
             row_id,
             sort_state,
@@ -520,21 +536,29 @@ where
                             let is_last_column = column_index + 1 == body_columns.len();
 
                             if is_last_column {
-                                VStack::new(cx, move |cx| {
-                                    cell_content(cx, row.map(|value| value.clone()));
-                                })
-                                .class("table-cell")
-                                .role(Role::Cell)
+                                grid_role(
+                                    VStack::new(cx, move |cx| {
+                                        cell_content(cx, row.map(|value| value.clone()));
+                                    })
+                                    .class("table-cell"),
+                                    selectable,
+                                    Role::GridCell,
+                                    Role::Cell,
+                                )
                                 .column_index(column_index)
                                 .width(Stretch(1.0))
                                 .min_width(Auto)
                                 .height(Auto);
                             } else {
-                                VStack::new(cx, move |cx| {
-                                    cell_content(cx, row.map(|value| value.clone()));
-                                })
-                                .class("table-cell")
-                                .role(Role::Cell)
+                                grid_role(
+                                    VStack::new(cx, move |cx| {
+                                        cell_content(cx, row.map(|value| value.clone()));
+                                    })
+                                    .class("table-cell"),
+                                    selectable,
+                                    Role::GridCell,
+                                    Role::Cell,
+                                )
                                 .column_index(column_index)
                                 .width(width_signal.map(|value| Pixels(*value)))
                                 .min_width(min_width.map(|value| Pixels(*value)))
@@ -562,10 +586,11 @@ where
                 .selection_follows_focus(selection_follows_focus)
                 .on_select(move |cx, index| cx.emit(TableEvent::<K>::SelectRow(index)));
             });
-        })
-        .role(Role::Table)
-        .row_count(row_count)
-        .column_count(column_count)
+        });
+
+        grid_role(table, selectable, Role::Grid, Role::Table)
+            .row_count(row_count)
+            .column_count(column_count)
     }
 }
 
@@ -809,7 +834,7 @@ pub(super) mod test_support {
             .filter(|node| node.role() == Role::ColumnHeader)
             .map(|node| node.sort_direction())
             .collect();
-        (headers, count(Role::Table), count(Role::Row))
+        (headers, count(Role::Table) + count(Role::Grid), count(Role::Row))
     }
 
     /// What a table reports to assistive technology about the position of its rows and cells.
@@ -825,15 +850,33 @@ pub(super) mod test_support {
         pub counts: (Option<usize>, Option<usize>),
     }
 
+    fn is_table(node: &accesskit::Node) -> bool {
+        matches!(node.role(), Role::Table | Role::Grid)
+    }
+
+    /// The role of the table and the roles of its body cells.
+    pub fn table_roles(nodes: &[accesskit::Node]) -> (Role, Vec<Role>) {
+        let table = nodes.iter().find(|node| is_table(node)).unwrap().role();
+        let cells = nodes
+            .iter()
+            .map(|node| node.role())
+            .filter(|role| matches!(role, Role::Cell | Role::GridCell))
+            .collect();
+        (table, cells)
+    }
+
     pub fn positions(nodes: &[accesskit::Node]) -> Positions {
         let indices = |role, index: fn(&accesskit::Node) -> Option<usize>| {
             nodes.iter().filter(|node| node.role() == role).map(index).collect::<Vec<_>>()
         };
-        let table = nodes.iter().find(|node| node.role() == Role::Table).unwrap();
+        let table = nodes.iter().find(|node| is_table(node)).unwrap();
         Positions {
             rows: indices(Role::Row, |node| node.row_index()),
             headers: indices(Role::ColumnHeader, |node| node.column_index()),
-            cells: indices(Role::Cell, |node| node.column_index()),
+            cells: [Role::Cell, Role::GridCell]
+                .into_iter()
+                .flat_map(|role| indices(role, |node| node.column_index()))
+                .collect(),
             counts: (table.row_count(), table.column_count()),
         }
     }
@@ -904,6 +947,23 @@ mod tests {
             .collect();
 
         assert_eq!(options, vec![(Some(false), None), (Some(true), None)]);
+    }
+
+    #[test]
+    fn a_table_is_a_grid_of_grid_cells_only_when_its_rows_are_selectable() {
+        let roles = |selectable| {
+            let mut cx = Context::default();
+            cx.add_built_in_styles();
+            cx.windows.insert(Entity::root(), WindowState::default());
+            let table = Table::new(&mut cx, people(), columns(), |person: &Person| person.id)
+                .selectable(selectable)
+                .entity();
+            settle(&mut cx);
+            table_roles(&nodes(&mut cx, table))
+        };
+
+        assert_eq!(roles(Selectable::None), (Role::Table, vec![Role::Cell; 4]));
+        assert_eq!(roles(Selectable::Single), (Role::Grid, vec![Role::GridCell; 4]));
     }
 
     #[test]
