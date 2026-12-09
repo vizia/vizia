@@ -36,6 +36,8 @@ pub struct VirtualList {
     focused: Signal<Option<usize>>,
     /// Whether focused list items should show focus visibility.
     focus_visibility: Signal<bool>,
+    /// The accessibility role of the list items.
+    item_role: Signal<Role>,
     /// Whether the selection should follow the focus.
     selection_follows_focus: Signal<bool>,
     /// Whether pressing Space should select the focused item.
@@ -401,6 +403,7 @@ impl VirtualList {
         let selectable = Signal::new(Selectable::None);
         let focused = Signal::new(None);
         let focus_visibility = Signal::new(false);
+        let item_role = Signal::new(Role::ListBoxOption);
         let selection_follows_focus = Signal::new(false);
         let scroll_to_cursor = Signal::new(false);
         let min_selected = Signal::new(0);
@@ -422,6 +425,7 @@ impl VirtualList {
             selectable,
             focused,
             focus_visibility,
+            item_role,
             selection_follows_focus,
             space_selects_focused: Signal::new(true),
             min_selected,
@@ -536,13 +540,14 @@ impl VirtualList {
                                                     list, index, list_len, list_index,
                                                 );
 
-                                                ListItem::new(
+                                                ListItem::with_role(
                                                     cx,
                                                     index,
                                                     item,
                                                     selection,
                                                     focused,
                                                     focus_visibility,
+                                                    item_role,
                                                     move |cx, index, item| {
                                                         item_content(cx, index, item)
                                                             .height(Percentage(100.0));
@@ -577,13 +582,14 @@ impl VirtualList {
                                                     list, index, list_len, list_index,
                                                 );
 
-                                                ListItem::new(
+                                                ListItem::with_role(
                                                     cx,
                                                     index,
                                                     item,
                                                     selection,
                                                     focused,
                                                     focus_visibility,
+                                                    item_role,
                                                     move |cx, index, item| {
                                                         item_content(cx, index, item)
                                                             .height(Percentage(100.0));
@@ -651,6 +657,7 @@ impl VirtualList {
         let selectable = Signal::new(Selectable::None);
         let focused = Signal::new(None);
         let focus_visibility = Signal::new(false);
+        let item_role = Signal::new(Role::ListBoxOption);
         let selection_follows_focus = Signal::new(false);
         let scroll_to_cursor = Signal::new(false);
         let min_selected = Signal::new(0);
@@ -672,6 +679,7 @@ impl VirtualList {
             selectable,
             focused,
             focus_visibility,
+            item_role,
             selection_follows_focus,
             space_selects_focused: Signal::new(true),
             min_selected,
@@ -1068,6 +1076,14 @@ impl View for VirtualList {
 }
 
 impl Handle<'_, VirtualList> {
+    /// Sets the accessibility role of the list items, which is a list box option by default.
+    ///
+    /// Use this when the list is part of a view with different semantics, such as Role::Row for the items of
+    /// a table.
+    pub fn item_role(self, role: Role) -> Self {
+        self.modify(|list| list.item_role.set(role))
+    }
+
     /// Sets the selected items of the list from a signal of indices.
     pub fn selection<R>(self, selection: impl Res<R> + 'static) -> Self
     where
