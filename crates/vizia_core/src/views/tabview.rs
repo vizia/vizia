@@ -310,6 +310,7 @@ impl Tab {
                     if has_close.get() {
                         let on_close = cx.data::<Tab>().on_close.clone().unwrap();
                         Button::new(cx, |cx| Svg::new(cx, ICON_X))
+                            .name(Localized::new("tab-close-name"))
                             .class("close")
                             .variant(ButtonVariant::Text)
                             .navigable(false)
@@ -619,6 +620,34 @@ mod tests {
         assert_eq!(fixture.selected(), 2);
         fixture.press(Code::Home);
         assert_eq!(fixture.selected(), 0);
+    }
+
+    #[test]
+    fn the_close_button_of_a_tab_has_a_name() {
+        let mut cx = Context::default();
+        cx.add_built_in_styles();
+        cx.windows.insert(Entity::root(), WindowState::default());
+        let items = Signal::new(vec!["One"]);
+        let tabview = TabView::new(&mut cx, items, |_cx, _index, item| {
+            TabPair::new(
+                move |cx| {
+                    Label::new(cx, item).hoverable(false);
+                },
+                |_| {},
+            )
+            .closeable(true)
+        })
+        .on_close(|_, _| {})
+        .entity();
+        for _ in 0..2 {
+            vizia_reactive::Runtime::drain_pending_work();
+            EventManager::new().flush_events(&mut cx, |_| {});
+        }
+
+        let button = vizia_storage::TreeIterator::subtree(&cx.tree, tabview)
+            .find(|entity| cx.views.get(entity).and_then(|view| view.element()) == Some("button"))
+            .expect("a close button");
+        assert_eq!(cx.style.name.get(button).map(String::as_str), Some("Close"));
     }
 
     #[test]

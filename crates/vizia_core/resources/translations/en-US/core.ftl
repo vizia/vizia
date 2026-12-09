@@ -3,6 +3,12 @@
 ## Resizable
 resizable-handle-name = Resize
 
+## Chip
+chip-close-name = Remove
+
+## Tab view
+tab-close-name = Close
+
 ## Calendar
 calendar-previous-month = Previous month
 calendar-next-month = Next month

@@ -51,10 +51,11 @@ impl Frame {
     ) -> Handle<Self> {
         let title_position = Signal::new(FrameTitlePosition::default());
 
-        Self { title_position }.build(cx, |cx| {
+        let mut frame = Self { title_position }.build(cx, |cx| {
             // Title - positioned absolutely with negative top offset
+            let title_id = format!("{}-title", cx.current());
 
-            title(cx).class("frame-title").bind(title_position, move |handle| {
+            title(cx).class("frame-title").id(title_id).bind(title_position, move |handle| {
                 let pos = title_position.get();
                 match pos {
                     FrameTitlePosition::TopLeft => {
@@ -80,7 +81,12 @@ impl Frame {
 
             // Content
             content(cx);
-        })
+        });
+
+        // Like a fieldset, the frame is a group which the title labels.
+        let title_id = format!("{}-title", frame.entity());
+        frame = frame.role(Role::Group).labeled_by(title_id);
+        frame
     }
 }
 
@@ -94,5 +100,29 @@ impl Handle<'_, Frame> {
     /// Set the position of the title on the frame border.
     pub fn title_position(self, position: FrameTitlePosition) -> Self {
         self.modify(|frame| frame.title_position.set(position))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_with_a_title_is_a_group_labelled_by_the_title() {
+        let mut cx = Context::default();
+        let frame = Frame::with_title(
+            &mut cx,
+            |cx| Label::new(cx, "Options"),
+            |cx| {
+                Label::new(cx, "Content");
+            },
+        )
+        .entity();
+
+        assert_eq!(cx.style.role.get(frame), Some(&Role::Group));
+        let title = cx.style.labelled_by.get(frame).and_then(|id| cx.entity_identifiers.get(id));
+        let title = title.copied().expect("the title has the identifier the frame refers to");
+        assert!(title.is_descendant_of(&cx.tree, frame));
+        assert_eq!(cx.style.name.get(title).map(String::as_str), Some("Options"));
     }
 }
