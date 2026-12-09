@@ -171,8 +171,10 @@ fn apply_avatar_group_max_visible(cx: &mut Context, entity: Entity, max_visible:
     for (index, avatar) in avatars.into_iter().enumerate() {
         let display = if index < max_visible { Display::Flex } else { Display::None };
 
+        // Avatars which are not displayed are also hidden from assistive technology.
         Handle::<Avatar> { current: entity, entity: avatar, p: Default::default(), cx }
-            .display(display);
+            .display(display)
+            .hidden(index >= max_visible);
     }
 
     if hidden_count > 0 {
@@ -229,5 +231,34 @@ impl Handle<'_, AvatarGroup> {
             let entity = handle.entity();
             apply_avatar_group_max_visible(handle.context(), entity, max_visible);
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn avatars_beyond_the_maximum_are_hidden_from_assistive_technology() {
+        let mut cx = Context::default();
+        let group = AvatarGroup::new(&mut cx, |cx| {
+            for name in ["A", "B", "C", "D"] {
+                Avatar::new(cx, move |cx| {
+                    Label::new(cx, name);
+                });
+            }
+        })
+        .max_visible(2)
+        .entity();
+        vizia_reactive::Runtime::drain_pending_work();
+
+        let avatars: Vec<Entity> = vizia_storage::LayoutChildIterator::new(&cx.tree, group)
+            .filter(|entity| cx.views.get(entity).and_then(|view| view.element()) == Some("avatar"))
+            .collect();
+        // Four avatars and the "+2" overflow avatar.
+        assert_eq!(avatars.len(), 5);
+        let hidden: Vec<bool> =
+            avatars.iter().map(|a| cx.style.hidden.get(*a).copied().unwrap_or(false)).collect();
+        assert_eq!(hidden, vec![false, false, true, true, false]);
     }
 }
