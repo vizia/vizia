@@ -280,12 +280,59 @@ pub struct ResizeHandle;
 
 impl ResizeHandle {
     pub fn new(cx: &mut Context) -> Handle<Self> {
-        Self.build(cx, |_cx| {})
-            .position_type(PositionType::Absolute)
-            .z_index(10)
-            .role(Role::Splitter)
-            .name(Localized::new("resizable-handle-name"))
-            .navigable(true)
+        Self.build(cx, |cx| {
+            // Keymap actions are plain function pointers, so the steps are passed as literals.
+            macro_rules! entry {
+                ($modifiers:expr, $code:expr, $name:expr, $dx:expr, $dy:expr) => {
+                    (
+                        KeyChord::new($modifiers, $code),
+                        KeymapEntry::new($name, |cx| {
+                            cx.emit(ResizeHandleEvent::Nudge { dx: $dx, dy: $dy })
+                        })
+                        .consume(),
+                    )
+                };
+            }
+
+            Keymap::from(vec![
+                entry!(Modifiers::empty(), Code::ArrowLeft, "Move Left", -KEY_RESIZE_STEP, 0.0),
+                entry!(Modifiers::empty(), Code::ArrowRight, "Move Right", KEY_RESIZE_STEP, 0.0),
+                entry!(Modifiers::empty(), Code::ArrowUp, "Move Up", 0.0, -KEY_RESIZE_STEP),
+                entry!(Modifiers::empty(), Code::ArrowDown, "Move Down", 0.0, KEY_RESIZE_STEP),
+                entry!(
+                    Modifiers::SHIFT,
+                    Code::ArrowLeft,
+                    "Move Left Far",
+                    -KEY_RESIZE_LARGE_STEP,
+                    0.0
+                ),
+                entry!(
+                    Modifiers::SHIFT,
+                    Code::ArrowRight,
+                    "Move Right Far",
+                    KEY_RESIZE_LARGE_STEP,
+                    0.0
+                ),
+                entry!(Modifiers::SHIFT, Code::ArrowUp, "Move Up Far", 0.0, -KEY_RESIZE_LARGE_STEP),
+                entry!(
+                    Modifiers::SHIFT,
+                    Code::ArrowDown,
+                    "Move Down Far",
+                    0.0,
+                    KEY_RESIZE_LARGE_STEP
+                ),
+                (
+                    KeyChord::new(Modifiers::empty(), Code::Enter),
+                    KeymapEntry::new("Reset Size", |cx| cx.emit(ResizableEvent::Reset)).consume(),
+                ),
+            ])
+            .build(cx);
+        })
+        .position_type(PositionType::Absolute)
+        .z_index(10)
+        .role(Role::Splitter)
+        .name(Localized::new("resizable-handle-name"))
+        .navigable(true)
     }
 }
 
@@ -295,7 +342,7 @@ impl View for ResizeHandle {
     }
 
     fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
-        event.map(|window_event, meta| match window_event {
+        event.map(|window_event, _| match window_event {
             WindowEvent::PressDown { mouse } if *mouse => {
                 cx.emit(ResizableEvent::StartDrag {
                     cursor_x: cx.mouse.cursor_x,
@@ -305,30 +352,6 @@ impl View for ResizeHandle {
 
             WindowEvent::MouseDoubleClick(button) if *button == MouseButton::Left => {
                 cx.emit(ResizableEvent::Reset);
-            }
-
-            WindowEvent::KeyDown(code, _) => {
-                if cx.modifiers.ctrl() || cx.modifiers.alt() || cx.modifiers.logo() {
-                    return;
-                }
-
-                let step =
-                    if cx.modifiers.shift() { KEY_RESIZE_LARGE_STEP } else { KEY_RESIZE_STEP };
-                let (dx, dy) = match code {
-                    Code::ArrowLeft => (-step, 0.0),
-                    Code::ArrowRight => (step, 0.0),
-                    Code::ArrowUp => (0.0, -step),
-                    Code::ArrowDown => (0.0, step),
-                    Code::Enter => {
-                        cx.emit(ResizableEvent::Reset);
-                        meta.consume();
-                        return;
-                    }
-                    _ => return,
-                };
-
-                cx.emit(ResizeHandleEvent::Nudge { dx, dy });
-                meta.consume();
             }
 
             _ => {}
