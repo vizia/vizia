@@ -97,6 +97,15 @@ impl TabView {
                 }
             });
 
+            // The tabs are not focusable themselves, so the focused list reports the selected tab.
+            Binding::new(cx, selected_index, move |cx| {
+                if let Some(list_entity) = cx.tree.get_first_child(tablist_entity) {
+                    let tab_id = format!("{}-tab-{}", tabview_entity, selected_index.get());
+                    cx.style.active_descendant.insert(list_entity, tab_id);
+                    cx.style.needs_access_update(list_entity);
+                }
+            });
+
             VStack::new(cx, move |cx| {
                 Binding::new(cx, list, move |cx| {
                     let list_values = list.get();
@@ -281,6 +290,7 @@ impl TabPair {
 }
 
 pub struct Tab {
+    index: usize,
     on_close: Option<Arc<dyn Fn(&mut EventContext) + Send + Sync>>,
     has_close: Signal<bool>,
 }
@@ -292,7 +302,7 @@ impl Tab {
     {
         let has_close = Signal::new(false);
 
-        Self { on_close: None, has_close }
+        Self { index, on_close: None, has_close }
             .build(cx, move |cx| {
                 (content)(cx);
 
@@ -334,6 +344,22 @@ impl Tab {
 impl View for Tab {
     fn element(&self) -> Option<&'static str> {
         Some("tab")
+    }
+
+    fn accessibility(&self, _cx: &mut AccessContext, node: &mut AccessNode) {
+        node.node_builder.add_action(Action::Click);
+    }
+
+    fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
+        // Assistive technologies select a tab by clicking it.
+        event.map(|window_event, _| {
+            if let WindowEvent::ActionRequest(request) = window_event
+                && request.action == Action::Click
+                && !cx.is_disabled()
+            {
+                cx.emit(ListEvent::Select(self.index));
+            }
+        });
     }
 }
 
@@ -404,15 +430,16 @@ impl TabList {
                 .show_vertical_scrollbar(is_vertical.map(|vertical| *vertical))
                 .entity();
 
-                cx.with_current(list_entity, |cx| {
-                    Keymap::from(vec![(
+                // Add to the list's own keymap, since a second keymap would replace it.
+                cx.emit_to(
+                    list_entity,
+                    KeymapEvent::InsertAction(
                         KeyChord::new(Modifiers::empty(), Code::Delete),
                         KeymapEntry::new("Close Focused Tab", |cx| {
                             cx.emit(TabListEvent::CloseFocused)
                         }),
-                    )])
-                    .build(cx);
-                });
+                    ),
+                );
             })
             .toggle_class("vertical", is_vertical)
     }
@@ -481,5 +508,181 @@ impl View for TabList {
 
             TabListEvent::SetTabListLabeledBy(_) => {}
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::accessibility::IntoNode;
+    use crate::context::WindowState;
+    use crate::events::EventManager;
+    use crate::systems::accessibility::initial_accessibility_system;
+    use std::{cell::RefCell, rc::Rc};
+    struct Fixture {
+        cx: Context,
+        tabview: Entity,
+        tablist: Entity,
+        closed: Rc<RefCell<Vec<usize>>>,
+    }
+
+    impl Fixture {
+        fn new(vertical: bool) -> Self {
+            let mut cx = Context::default();
+            cx.add_built_in_styles();
+            cx.windows.insert(Entity::root(), WindowState::default());
+            let items = Signal::new(vec!["One", "Two", "Three"]);
+            let closed = Rc::new(RefCell::new(Vec::new()));
+            let closed_in = closed.clone();
+            let mut handle = TabView::new(&mut cx, items, |_cx, _index, item| {
+                TabPair::new(
+                    move |cx| {
+                        Label::new(cx, item).hoverable(false);
+                    },
+                    move |cx| {
+                        Label::new(cx, "Content").hoverable(false);
+                    },
+                )
+            })
+            .on_close(move |_, index| closed_in.borrow_mut().push(index));
+            if vertical {
+                handle = handle.vertical();
+            }
+            let tabview = handle.entity();
+            let mut fixture = Self { cx, tabview, tablist: Entity::null(), closed };
+            fixture.frame();
+            // The focusable list inside the TabList view holds the tab list role.
+            fixture.tablist = fixture
+                .tab(0)
+                .parent_iter(&fixture.cx.tree)
+                .find(|entity| fixture.cx.style.role.get(*entity) == Some(&Role::TabList))
+                .unwrap();
+            fixture
+        }
+
+        fn frame(&mut self) {
+            vizia_reactive::Runtime::drain_pending_work();
+            EventManager::new().flush_events(&mut self.cx, |_| {});
+            crate::systems::style_system(&mut self.cx);
+        }
+
+        fn press(&mut self, code: Code) {
+            self.cx.focused = self.tablist;
+            self.cx.send_event(
+                Event::new(WindowEvent::KeyDown(code, None))
+                    .origin(Entity::root())
+                    .propagate(Propagation::Up),
+            );
+            self.frame();
+        }
+
+        fn selected(&self) -> usize {
+            self.cx
+                .views
+                .get(&self.tabview)
+                .unwrap()
+                .downcast_ref::<TabView>()
+                .unwrap()
+                .selected_index
+                .get()
+        }
+
+        fn tab(&self, index: usize) -> Entity {
+            self.cx
+                .entity_identifiers
+                .get(&format!("{}-tab-{}", self.tabview, index))
+                .copied()
+                .unwrap()
+        }
+
+        fn panel(&self, index: usize) -> Entity {
+            self.cx
+                .entity_identifiers
+                .get(&format!("{}-panel-{}", self.tabview, index))
+                .copied()
+                .unwrap()
+        }
+    }
+
+    #[test]
+    fn arrow_keys_home_and_end_select_tabs_in_a_horizontal_tab_view() {
+        let mut fixture = Fixture::new(false);
+        assert_eq!(fixture.selected(), 0);
+
+        fixture.press(Code::ArrowRight);
+        assert_eq!(fixture.selected(), 1);
+        fixture.press(Code::ArrowRight);
+        assert_eq!(fixture.selected(), 2);
+        fixture.press(Code::ArrowLeft);
+        assert_eq!(fixture.selected(), 1);
+        fixture.press(Code::End);
+        assert_eq!(fixture.selected(), 2);
+        fixture.press(Code::Home);
+        assert_eq!(fixture.selected(), 0);
+    }
+
+    #[test]
+    fn delete_requests_closing_the_selected_tab() {
+        let mut fixture = Fixture::new(false);
+        fixture.press(Code::ArrowRight);
+        fixture.press(Code::Delete);
+        assert_eq!(*fixture.closed.borrow(), vec![1]);
+    }
+
+    #[test]
+    fn up_and_down_select_tabs_in_a_vertical_tab_view() {
+        let mut fixture = Fixture::new(true);
+        fixture.press(Code::ArrowDown);
+        assert_eq!(fixture.selected(), 1);
+        fixture.press(Code::ArrowUp);
+        assert_eq!(fixture.selected(), 0);
+    }
+
+    #[test]
+    fn only_the_selected_panel_is_displayed_and_exposed() {
+        let mut fixture = Fixture::new(false);
+        fixture.press(Code::ArrowRight);
+
+        let style = &fixture.cx.style;
+        for index in 0..3 {
+            let selected = index == 1;
+            assert_eq!(style.hidden.get(fixture.panel(index)), Some(&!selected), "panel {index}");
+            assert_eq!(
+                style.display.get(fixture.panel(index)),
+                Some(if selected { &Display::Flex } else { &Display::None }),
+                "panel {index}"
+            );
+            assert_eq!(style.selected.get(fixture.tab(index)), Some(&selected), "tab {index}");
+        }
+    }
+
+    #[test]
+    fn the_tab_list_reports_the_selected_tab_as_its_active_descendant() {
+        let mut fixture = Fixture::new(false);
+        let active = |fixture: &mut Fixture| {
+            let id = fixture.tablist.accesskit_id();
+            let update = initial_accessibility_system(&mut fixture.cx);
+            let node = update.nodes.into_iter().find(|(node_id, _)| *node_id == id).unwrap().1;
+            node.active_descendant()
+        };
+
+        assert_eq!(active(&mut fixture), Some(fixture.tab(0).accesskit_id()));
+        fixture.press(Code::ArrowRight);
+        assert_eq!(active(&mut fixture), Some(fixture.tab(1).accesskit_id()));
+    }
+
+    #[test]
+    fn assistive_technology_can_select_a_tab() {
+        let mut fixture = Fixture::new(false);
+        let tab = fixture.tab(2);
+        let request = accesskit::ActionRequest {
+            action: Action::Click,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: tab.accesskit_id(),
+            data: None,
+        };
+        fixture.cx.send_event(Event::new(WindowEvent::ActionRequest(request)).direct(tab));
+        fixture.frame();
+        assert_eq!(fixture.selected(), 2);
     }
 }
