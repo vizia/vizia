@@ -50,6 +50,18 @@ fn first_menu_bar_item(cx: &EventContext, root: Entity) -> Option<Entity> {
     first_focusable_child(cx, root)
 }
 
+fn last_menu_bar_item(cx: &EventContext, root: Entity) -> Option<Entity> {
+    let mut child = cx.tree.get_last_child(root).copied();
+    while let Some(entity) = child {
+        if is_focusable_item(cx, entity) {
+            return Some(entity);
+        }
+        child = cx.tree.get_prev_sibling(entity);
+    }
+
+    None
+}
+
 /// A view which represents a horizontal group of menus.
 pub struct MenuBar {
     is_open: Signal<bool>,
@@ -119,6 +131,21 @@ impl View for MenuBar {
             WindowEvent::KeyDown(Code::ArrowRight, _) => {
                 if !self.is_open.get() {
                     cx.emit(MenuEvent::FocusNextMenuBarItem);
+                    meta.consume();
+                }
+            }
+
+            WindowEvent::KeyDown(code @ (Code::Home | Code::End), _) => {
+                if !self.is_open.get() {
+                    let item = if *code == Code::Home {
+                        first_menu_bar_item(cx, cx.current())
+                    } else {
+                        last_menu_bar_item(cx, cx.current())
+                    };
+                    if let Some(item) = item {
+                        focus_entity(cx, item);
+                        self.focused_item.set(Some(item));
+                    }
                     meta.consume();
                 }
             }
@@ -430,7 +457,8 @@ impl Submenu {
                 Keymap::from(vec![
                     (
                         KeyChord::new(Modifiers::empty(), Code::ArrowDown),
-                        KeymapEntry::new("Open Submenu", |cx| cx.emit(MenuEvent::TriggerArrowDown)),
+                        KeymapEntry::new("Open Submenu", |cx| cx.emit(MenuEvent::TriggerArrowDown))
+                            .consume(),
                     ),
                     (
                         KeyChord::new(Modifiers::empty(), Code::Space),
@@ -444,7 +472,8 @@ impl Submenu {
                         KeyChord::new(Modifiers::empty(), Code::ArrowRight),
                         KeymapEntry::new("Navigate Right", |cx| {
                             cx.emit(MenuEvent::TriggerArrowRight)
-                        }),
+                        })
+                        .consume(),
                     ),
                 ])
                 .build(cx);
@@ -470,6 +499,7 @@ impl Submenu {
             .focusable(true)
             .navigable(!is_menu_bar_item && !is_submenu)
             .role(Role::MenuItem)
+            .has_popup(HasPopup::Menu)
             .checked(is_open)
             .expanded(is_open)
             .layout_type(LayoutType::Row)
@@ -492,8 +522,27 @@ impl View for Submenu {
         Some("submenu")
     }
 
+    fn accessibility(&self, _cx: &mut AccessContext, node: &mut AccessNode) {
+        node.node_builder.add_action(Action::Click);
+    }
+
     fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
         event.map(|window_event, meta| match window_event {
+            // Assistive technologies activate, expand and collapse the menu item.
+            WindowEvent::ActionRequest(request) if meta.target == cx.current => {
+                let is_open = self.is_open.get();
+                match request.action {
+                    Action::Click => cx.emit(MenuEvent::ToggleOpen),
+                    Action::Expand if !is_open => cx.emit(if self.is_submenu {
+                        MenuEvent::TriggerArrowRight
+                    } else {
+                        MenuEvent::TriggerArrowDown
+                    }),
+                    Action::Collapse if is_open => cx.emit(MenuEvent::CloseAndFocusTrigger),
+                    _ => {}
+                }
+            }
+
             WindowEvent::MouseEnter => {
                 if meta.target == cx.current && self.open_on_hover {
                     // Close any open submenus of the parent.
@@ -672,8 +721,18 @@ impl View for MenuButton {
         Some("menubutton")
     }
 
+    fn accessibility(&self, _cx: &mut AccessContext, node: &mut AccessNode) {
+        node.node_builder.add_action(Action::Click);
+    }
+
     fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
         event.map(|window_event, meta| match window_event {
+            // Assistive technologies activate the item as if it was pressed with the keyboard.
+            WindowEvent::ActionRequest(request) if request.action == Action::Click => {
+                cx.focus();
+                cx.emit(WindowEvent::Press { mouse: false });
+            }
+
             WindowEvent::MouseEnter => {
                 if meta.target == cx.current {
                     let parent = cx.tree.get_parent(cx.current).unwrap();
@@ -685,9 +744,203 @@ impl View for MenuButton {
 
             WindowEvent::KeyDown(Code::ArrowRight, _) => {
                 cx.emit(MenuEvent::FocusNextMenuBarItem);
+                meta.consume();
             }
 
             _ => {}
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::accessibility::IntoNode;
+    use crate::context::WindowState;
+    use crate::events::EventManager;
+    use crate::systems::accessibility::initial_accessibility_system;
+    use std::sync::{Arc, Mutex};
+
+    struct Fixture {
+        cx: Context,
+        file: Entity,
+        edit: Entity,
+        activated: Arc<Mutex<Vec<&'static str>>>,
+        scrolled: Arc<Mutex<Vec<f32>>>,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let mut cx = Context::default();
+            cx.add_built_in_styles();
+            cx.windows.insert(Entity::root(), WindowState::default());
+            let activated = Arc::new(Mutex::new(Vec::new()));
+            let activated_in = activated.clone();
+            let scrolled = Arc::new(Mutex::new(Vec::new()));
+            let scrolled_in = scrolled.clone();
+            let mut triggers = Vec::new();
+
+            let scrollview = ScrollView::new(&mut cx, move |cx| {
+                MenuBar::new(cx, |cx| {
+                    for (name, items) in [("File", ["New", "Open"]), ("Edit", ["Cut", "Copy"])] {
+                        let activated = activated_in.clone();
+                        Submenu::new(
+                            cx,
+                            move |cx| Label::new(cx, name),
+                            move |cx| {
+                                for item in items {
+                                    let activated = activated.clone();
+                                    MenuButton::new(
+                                        cx,
+                                        move |_| activated.lock().unwrap().push(item),
+                                        move |cx| Label::new(cx, item),
+                                    );
+                                }
+                            },
+                        );
+                    }
+                });
+            })
+            .on_scroll(move |_, _, y| scrolled_in.lock().unwrap().push(y))
+            .entity();
+
+            let view = cx.views.get_mut(&scrollview).unwrap().downcast_mut::<ScrollView>().unwrap();
+            view.inner_height.set(1000.0);
+            view.container_height.set(100.0);
+
+            for entity in vizia_storage::TreeIterator::full(&cx.tree) {
+                if cx.views.get(&entity).and_then(|view| view.element()) == Some("submenu") {
+                    triggers.push(entity);
+                }
+            }
+
+            let mut fixture =
+                Self { cx, file: triggers[0], edit: triggers[1], activated, scrolled };
+            fixture.frame();
+            fixture
+        }
+
+        fn frame(&mut self) {
+            vizia_reactive::Runtime::drain_pending_work();
+            EventManager::new().flush_events(&mut self.cx, |_| {});
+            crate::systems::style_system(&mut self.cx);
+            vizia_reactive::Runtime::drain_pending_work();
+            EventManager::new().flush_events(&mut self.cx, |_| {});
+        }
+
+        fn press(&mut self, code: Code) {
+            self.cx.send_event(
+                Event::new(WindowEvent::KeyDown(code, None))
+                    .origin(Entity::root())
+                    .propagate(Propagation::Up),
+            );
+            self.frame();
+        }
+
+        fn is_open(&self, submenu: Entity) -> bool {
+            self.cx.views.get(&submenu).unwrap().downcast_ref::<Submenu>().unwrap().is_open.get()
+        }
+
+        /// The menu button with the given text, which exists while its menu is open.
+        fn item(&self, label: &str) -> Option<Entity> {
+            vizia_storage::TreeIterator::full(&self.cx.tree).find(|entity| {
+                self.cx.views.get(entity).and_then(|view| view.element()) == Some("menubutton")
+                    && self
+                        .cx
+                        .tree
+                        .get_first_child(*entity)
+                        .and_then(|child| self.cx.style.text.get(child))
+                        .is_some_and(|text| text == label)
+            })
+        }
+    }
+
+    fn node(fixture: &mut Fixture, entity: Entity) -> accesskit::Node {
+        let id = entity.accesskit_id();
+        let update = initial_accessibility_system(&mut fixture.cx);
+        update.nodes.into_iter().find(|(node_id, _)| *node_id == id).unwrap().1
+    }
+
+    fn request(fixture: &mut Fixture, entity: Entity, action: Action) {
+        let request = accesskit::ActionRequest {
+            action,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: entity.accesskit_id(),
+            data: None,
+        };
+        fixture.cx.send_event(Event::new(WindowEvent::ActionRequest(request)).direct(entity));
+        fixture.frame();
+    }
+
+    #[test]
+    fn home_and_end_move_between_menu_bar_items() {
+        let mut fixture = Fixture::new();
+        fixture.cx.focused = fixture.file;
+
+        fixture.press(Code::End);
+        assert_eq!(fixture.cx.focused, fixture.edit);
+        fixture.press(Code::Home);
+        assert_eq!(fixture.cx.focused, fixture.file);
+    }
+
+    #[test]
+    fn menu_keys_do_not_scroll_an_ancestor_scrollview() {
+        let mut fixture = Fixture::new();
+        fixture.cx.focused = fixture.file;
+
+        for code in [
+            Code::ArrowDown,
+            Code::ArrowDown,
+            Code::ArrowUp,
+            Code::End,
+            Code::Home,
+            Code::ArrowRight,
+            Code::ArrowLeft,
+            Code::Escape,
+        ] {
+            fixture.press(code);
+            assert!(fixture.scrolled.lock().unwrap().is_empty(), "{code:?} scrolled");
+        }
+    }
+
+    #[test]
+    fn submenu_trigger_advertises_a_menu_popup_and_handles_expand_and_collapse() {
+        let mut fixture = Fixture::new();
+        let file = fixture.file;
+
+        let closed = node(&mut fixture, file);
+        assert_eq!(closed.has_popup(), Some(HasPopup::Menu));
+        assert!(closed.supports_action(Action::Expand));
+
+        request(&mut fixture, file, Action::Expand);
+        assert!(fixture.is_open(file));
+        let open = node(&mut fixture, file);
+        assert!(open.supports_action(Action::Collapse));
+
+        request(&mut fixture, file, Action::Collapse);
+        assert!(!fixture.is_open(file));
+    }
+
+    #[test]
+    fn assistive_technology_can_toggle_a_menu_with_a_click() {
+        let mut fixture = Fixture::new();
+        let file = fixture.file;
+
+        request(&mut fixture, file, Action::Click);
+        assert!(fixture.is_open(file));
+        request(&mut fixture, file, Action::Click);
+        assert!(!fixture.is_open(file));
+    }
+
+    #[test]
+    fn assistive_technology_can_activate_a_menu_button() {
+        let mut fixture = Fixture::new();
+        let file = fixture.file;
+        request(&mut fixture, file, Action::Expand);
+        let open = fixture.item("Open").unwrap();
+
+        request(&mut fixture, open, Action::Click);
+        assert_eq!(*fixture.activated.lock().unwrap(), vec!["Open"]);
+        assert!(!fixture.is_open(file), "activating an item closes the menu");
     }
 }
