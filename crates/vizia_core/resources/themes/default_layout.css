@@ -1048,14 +1048,18 @@ collapsible.open > .header > .expand-icon {
 }
 
 collapsible .content {
+    display: none;
     height: auto;
     max-height: 0px;
     overflow: hidden;
-    transition: max-height 300ms;
+    transition:
+        max-height 300ms,
+        display 300ms;
     gap: 8px;
 }
 
 collapsible.open .content {
+    display: flex;
     width: 1s;
     height: auto;
     max-height: auto;
@@ -1079,7 +1083,9 @@ accordion > collapsible.open > .header {
 accordion > collapsible .content {
     padding: 8px;
     gap: 8px;
-    transition: max-height 220ms;
+    transition:
+        max-height 220ms,
+        display 220ms;
 }
 
 accordion > collapsible.open .content {

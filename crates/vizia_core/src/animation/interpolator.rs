@@ -53,8 +53,11 @@ impl Interpolator for Units {
 }
 
 impl Interpolator for Display {
+    // Display is not continuous, but a transition between `none` and a displayed value keeps the displayed
+    // value for the whole duration, including the start of an opening transition so that the content can be
+    // measured and animated into view.
     fn interpolate(start: &Self, end: &Self, t: f32) -> Self {
-        if t < 0.5 { *start } else { *end }
+        if *start == Display::None || t >= 1.0 { *end } else { *start }
     }
 }
 
@@ -500,6 +503,17 @@ impl Interpolator for ClipPath {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_transitions_keep_the_displayed_value_until_the_end() {
+        for t in [0.25, 0.5, 0.75] {
+            assert_eq!(Display::interpolate(&Display::Flex, &Display::None, t), Display::Flex);
+            assert_eq!(Display::interpolate(&Display::None, &Display::Flex, t), Display::Flex);
+        }
+        assert_eq!(Display::interpolate(&Display::Flex, &Display::None, 0.0), Display::Flex);
+        assert_eq!(Display::interpolate(&Display::Flex, &Display::None, 1.0), Display::None);
+        assert_eq!(Display::interpolate(&Display::None, &Display::Flex, 0.0), Display::Flex);
+    }
 
     #[test]
     fn background_edge_offsets_interpolate_without_losing_percentage() {

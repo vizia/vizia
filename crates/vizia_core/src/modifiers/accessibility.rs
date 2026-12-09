@@ -114,6 +114,9 @@ pub trait AccessibilityModifiers: internal::Modifiable {
     }
 
     /// Sets whether the view should be announced as expanded (`true`) or collapsed (`false`).
+    ///
+    /// A [`Role::Button`] with an expanded state is a disclosure button: assistive technologies can ask it to
+    /// expand or collapse, so it must handle [`Action::Expand`] and [`Action::Collapse`] action requests.
     fn expanded<U: Into<bool>>(mut self, expanded: impl Res<U>) -> Self {
         let entity = self.entity();
         let current = self.current();
