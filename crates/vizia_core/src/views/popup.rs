@@ -81,6 +81,13 @@ impl Popover {
     }
 }
 
+impl Popover {
+    /// The size of the arrow in logical pixels, which is the default size if it is not a pixel length.
+    fn arrow_size_px(&self) -> f32 {
+        self.arrow_size.get().to_px().unwrap_or(8.0)
+    }
+}
+
 impl View for Popover {
     fn element(&self) -> Option<&'static str> {
         Some("popup")
@@ -94,7 +101,7 @@ impl View for Popover {
                 let bounds = cx.bounds();
                 let window_bounds = cx.cache.get_bounds(cx.parent_window());
                 let scale = cx.scale_factor();
-                let arrow_size = self.arrow_size.get().to_px().unwrap() * cx.scale_factor();
+                let arrow_size = self.arrow_size_px() * cx.scale_factor();
 
                 let shift = if self.should_reposition.get() {
                     let mut available = AvailablePlacement::all();
@@ -243,7 +250,7 @@ impl View for Popover {
                     self.placement.get()
                 };
 
-                let arrow_size = self.arrow_size.get().to_px().unwrap();
+                let arrow_size = self.arrow_size_px();
 
                 let translate = match shift {
                     Placement::Top => (
@@ -504,6 +511,11 @@ impl PopoverModifiers for Handle<'_, Popover> {
                     WindowEvent::KeyDown(code, _) => {
                         if *code == Code::Escape {
                             (focus_event)(cx);
+
+                            // Escape which closes the popup from within it is not also for its ancestors.
+                            if cx.focused().is_descendant_of(cx.tree, cx.current) {
+                                meta.consume();
+                            }
                         }
                     }
 
@@ -527,9 +539,11 @@ impl Arrow {
         placement: Signal<Placement>,
         arrow_size: Signal<Length>,
     ) -> Handle<Self> {
-        Self { placement }.build(cx, |_| {}).position_type(PositionType::Absolute).bind(
-            placement,
-            move |mut handle| {
+        Self { placement }
+            .build(cx, |_| {})
+            .hidden(true)
+            .position_type(PositionType::Absolute)
+            .bind(placement, move |mut handle| {
                 let placement = placement.get();
                 let (t, b) = match placement {
                     Placement::TopStart | Placement::Top | Placement::TopEnd => {
@@ -583,8 +597,7 @@ impl Arrow {
 
                     handle.width(w).height(h);
                 });
-            },
-        )
+            })
     }
 }
 
@@ -633,5 +646,133 @@ impl View for Arrow {
         paint.set_color(bg);
         let path = path.detach().with_is_volatile(true);
         canvas.draw_path(&path, &paint);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::WindowState;
+    use crate::events::EventManager;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    struct Fixture {
+        cx: Context,
+        popover: Entity,
+        inside: Entity,
+        outside: Entity,
+        blurred: Arc<Mutex<usize>>,
+    }
+
+    /// Builds a popover with a button inside, a button outside it, and an ancestor of both which counts
+    /// the escape keys that reach it with `escapes`.
+    fn fixture(escapes: fn(&mut EventContext)) -> Fixture {
+        let mut cx = Context::default();
+        cx.add_built_in_styles();
+        cx.windows.insert(Entity::root(), WindowState::default());
+        let blurred = Arc::new(Mutex::new(0));
+        let blurred_in = blurred.clone();
+        let mut entities = Vec::new();
+
+        let ancestor = VStack::new(&mut cx, |_| {}).entity();
+        cx.with_current(ancestor, |cx| {
+            Keymap::from(vec![(
+                KeyChord::new(Modifiers::empty(), Code::Escape),
+                KeymapEntry::new("Escape", escapes),
+            )])
+            .build(cx);
+
+            let popover = Popover::new(cx, |cx| {
+                entities.push(Button::new(cx, |cx| Label::new(cx, "Inside")).entity());
+            })
+            .on_blur(move |_| *blurred_in.lock().unwrap() += 1)
+            .entity();
+            entities.push(popover);
+            entities.push(Button::new(cx, |cx| Label::new(cx, "Outside")).entity());
+        });
+
+        let mut fixture = Fixture {
+            cx,
+            inside: entities[0],
+            popover: entities[1],
+            outside: entities[2],
+            blurred,
+        };
+        fixture.frame();
+        fixture
+    }
+
+    impl Fixture {
+        fn frame(&mut self) {
+            vizia_reactive::Runtime::drain_pending_work();
+            EventManager::new().flush_events(&mut self.cx, |_| {});
+            crate::systems::style_system(&mut self.cx);
+        }
+
+        fn press_escape(&mut self, focused: Entity) {
+            self.cx.focused = focused;
+            self.cx.send_event(
+                Event::new(WindowEvent::KeyDown(Code::Escape, None))
+                    .origin(Entity::root())
+                    .propagate(Propagation::Up),
+            );
+            self.frame();
+        }
+
+        fn blurred(&self) -> usize {
+            *self.blurred.lock().unwrap()
+        }
+    }
+
+    static ESCAPES_FROM_INSIDE: AtomicUsize = AtomicUsize::new(0);
+    static ESCAPES_FROM_OUTSIDE: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    fn escape_inside_the_popup_closes_it_without_reaching_its_ancestors() {
+        let mut fixture = fixture(|_| {
+            ESCAPES_FROM_INSIDE.fetch_add(1, Ordering::SeqCst);
+        });
+        let inside = fixture.inside;
+        fixture.press_escape(inside);
+        assert_eq!(fixture.blurred(), 1);
+        assert_eq!(ESCAPES_FROM_INSIDE.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn escape_outside_the_popup_still_closes_it_and_is_left_for_other_views() {
+        let mut fixture = fixture(|_| {
+            ESCAPES_FROM_OUTSIDE.fetch_add(1, Ordering::SeqCst);
+        });
+        let outside = fixture.outside;
+        fixture.press_escape(outside);
+        assert_eq!(fixture.blurred(), 1);
+        assert_eq!(ESCAPES_FROM_OUTSIDE.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_decorative_arrow_is_hidden_from_assistive_technology() {
+        let fixture = fixture(|_| {});
+        let arrow = vizia_storage::TreeIterator::subtree(&fixture.cx.tree, fixture.popover)
+            .find(|entity| {
+                fixture.cx.views.get(entity).and_then(|view| view.element()) == Some("arrow")
+            })
+            .unwrap();
+        assert_eq!(fixture.cx.style.hidden.get(arrow), Some(&true));
+    }
+
+    #[test]
+    fn an_arrow_size_which_is_not_in_pixels_does_not_panic_when_positioning() {
+        let mut cx = Context::default();
+        cx.windows.insert(Entity::root(), WindowState::default());
+        let popover =
+            Popover::new(&mut cx, |_| {}).arrow_size(Length::Value(LengthValue::Em(1.0))).entity();
+        vizia_reactive::Runtime::drain_pending_work();
+        EventManager::new().flush_events(&mut cx, |_| {});
+        let view = cx.views.get(&popover).unwrap().downcast_ref::<Popover>().unwrap();
+        assert!(view.arrow_size.get().to_px().is_none(), "the arrow size is not in pixels");
+
+        cx.emit_to(popover, WindowEvent::GeometryChanged(GeoChanged::WIDTH_CHANGED));
+        EventManager::new().flush_events(&mut cx, |_| {});
     }
 }
