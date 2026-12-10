@@ -218,7 +218,8 @@ where
     ///
     /// Returns an error if the window can't be created, including when its OpenGL context or
     /// renderer can't be set up. On Windows a [`WindowParentingPolicy::Deferred`] window isn't
-    /// created until [`Window::set_parent`] or [`Window::show`], so those return the error there.
+    /// created until [`Window::set_parent`] or [`Window::show`], so those return the error there
+    /// instead, as a [`baseview::Error`]. `?` turns that into an [`ApplicationError`].
     ///
     /// * `parenting` - Parenting policy. Attached, deferred attach or detached.
     /// * `host` - Callbacks into the system hosting the window.
@@ -226,7 +227,7 @@ where
         self,
         parenting: WindowParentingPolicy,
         host: Option<baseview::host::Host>,
-    ) -> Result<Window, baseview::Error> {
+    ) -> Result<Window, ApplicationError> {
         ViziaWindow::create(
             parenting,
             host,

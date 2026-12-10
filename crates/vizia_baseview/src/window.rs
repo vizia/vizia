@@ -219,7 +219,7 @@ impl ViziaWindow {
         app: F,
         on_idle: Option<Box<dyn Fn(&mut Context) + Send>>,
         ignore_default_theme: bool,
-    ) -> Result<Window, baseview::Error>
+    ) -> Result<Window, ApplicationError>
     where
         F: Fn(&mut Context),
         F: 'static + Send,
@@ -233,7 +233,7 @@ impl ViziaWindow {
             WindowParentingPolicy::Detached => {}
         }
 
-        Window::create_with_host(
+        let window = Window::create_with_host(
             window_settings,
             move |window: WindowContext| -> Result<ViziaWindow, HandlerError> {
                 // Taken before anything else, so it's held across everything the window builds.
@@ -257,7 +257,9 @@ impl ViziaWindow {
                 )
             },
             host,
-        )
+        )?;
+
+        Ok(window)
     }
 
     /// Open a new window that blocks the current thread until the window is destroyed.
