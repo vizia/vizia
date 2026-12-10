@@ -686,7 +686,10 @@ impl Handle<'_, ScrollView> {
     pub fn scroll_x(self, scrollx: impl Res<f32> + 'static) -> Self {
         let scrollx = scrollx.to_signal(self.cx);
         self.bind(scrollx, move |handle| {
-            handle.modify(|scrollview| scrollview.scroll_x.set(scrollx.get()));
+            let handle = handle.modify(|scrollview| scrollview.scroll_x.set(scrollx.get()));
+            // The scroll offset is exposed to assistive technologies.
+            let entity = handle.entity();
+            handle.cx.style.needs_access_update(entity);
         })
     }
 
@@ -694,7 +697,10 @@ impl Handle<'_, ScrollView> {
     pub fn scroll_y(self, scrolly: impl Res<f32> + 'static) -> Self {
         let scrolly = scrolly.to_signal(self.cx);
         self.bind(scrolly, move |handle| {
-            handle.modify(|scrollview| scrollview.scroll_y.set(scrolly.get()));
+            let handle = handle.modify(|scrollview| scrollview.scroll_y.set(scrolly.get()));
+            // The scroll offset is exposed to assistive technologies.
+            let entity = handle.entity();
+            handle.cx.style.needs_access_update(entity);
         })
     }
 
@@ -851,6 +857,81 @@ mod tests {
 
         let progress = progress.lock().unwrap();
         progress.clone()
+    }
+
+    /// A scrollview of 1000px tall content in a 100px tall container, with the frame run so that its
+    /// accessibility node has been sent.
+    fn accessible_scrollview() -> (Context, Entity, Signal<f32>) {
+        let mut cx = Context::default();
+        cx.windows.insert(Entity::root(), WindowState::default());
+        let scroll_y = Signal::new(0.0);
+        let entity = ScrollView::new(&mut cx, |_| {}).scroll_y(scroll_y).entity();
+        let view = cx.views.get_mut(&entity).unwrap().downcast_mut::<ScrollView>().unwrap();
+        view.inner_height.set(1000.0);
+        view.container_height.set(100.0);
+        cx.hovered = entity;
+        frame(&mut cx);
+        (cx, entity, scroll_y)
+    }
+
+    /// Runs the pending work and sends the accessibility update of the changed nodes.
+    fn frame(cx: &mut Context) {
+        vizia_reactive::Runtime::drain_pending_work();
+        EventManager::new().flush_events(cx, |_| {});
+        cx.tree_updates.clear();
+        crate::systems::accessibility::accessibility_system(cx);
+    }
+
+    /// The vertical offset and maximum in the last accessibility update of `entity`.
+    fn reported_scroll_y(cx: &Context, entity: Entity) -> Option<(f64, f64)> {
+        use crate::accessibility::IntoNode;
+
+        let update = cx.tree_updates.last()?.as_ref()?;
+        let (_, node) = update.nodes.iter().find(|(id, _)| *id == entity.accesskit_id())?;
+        Some((node.scroll_y()?, node.scroll_y_max()?))
+    }
+
+    #[test]
+    fn the_scroll_offset_is_reported_to_assistive_technology() {
+        use crate::accessibility::IntoNode;
+        use crate::systems::accessibility::initial_accessibility_system;
+
+        let (mut cx, entity, _) = accessible_scrollview();
+        let node = initial_accessibility_system(&mut cx)
+            .nodes
+            .into_iter()
+            .find(|(id, _)| *id == entity.accesskit_id())
+            .unwrap()
+            .1;
+
+        assert_eq!(
+            (node.scroll_y(), node.scroll_y_min(), node.scroll_y_max()),
+            (Some(0.0), Some(0.0), Some(900.0))
+        );
+        assert!(node.supports_action(Action::ScrollDown) && node.supports_action(Action::ScrollUp));
+        assert_eq!(node.scroll_x(), None, "an axis without overflow reports no offset");
+    }
+
+    #[test]
+    fn scrolling_updates_the_reported_offset() {
+        let (mut cx, entity, _) = accessible_scrollview();
+
+        cx.emit_to(entity, WindowEvent::MouseScroll(0.0, -1.0));
+        frame(&mut cx);
+
+        let (offset, max) = reported_scroll_y(&cx, entity).unwrap();
+        assert!((offset - 60.0).abs() < 1e-3 && max == 900.0, "{offset} of {max}");
+    }
+
+    #[test]
+    fn setting_the_scroll_position_updates_the_reported_offset() {
+        let (mut cx, entity, scroll_y) = accessible_scrollview();
+
+        scroll_y.set(0.5);
+        frame(&mut cx);
+
+        let (offset, max) = reported_scroll_y(&cx, entity).unwrap();
+        assert!((offset - 450.0).abs() < 1e-3 && max == 900.0, "{offset} of {max}");
     }
 
     #[test]
