@@ -176,6 +176,8 @@ pub struct Context {
     /// The entities whose hover state was set by the hover system, per window.
     pub(crate) hover_tracking: HashMap<Entity, crate::systems::hover::HoverTracking>,
     pub(crate) drag_hovered: Entity,
+    /// The view each window's file drag from the OS last entered.
+    pub(crate) file_drag_hover: HashMap<Entity, crate::events::event_manager::FileDragHover>,
     pub(crate) focused: Entity,
     /// Whether the focused view had `:focus-visible` when the window last lost focus, so getting
     /// focus back only brings the focus ring back if it was showing.
@@ -282,6 +284,7 @@ impl Context {
             hovered: Entity::root(),
             hover_tracking: HashMap::new(),
             drag_hovered: Entity::null(),
+            file_drag_hover: HashMap::new(),
             focused: Entity::root(),
             focus_visible_before_window_blur: false,
             focus_stack: Vec::new(),
@@ -720,6 +723,7 @@ impl Context {
 
             if self.windows.contains_key(entity) {
                 self.windows.remove(entity);
+                self.file_drag_hover.remove(entity);
                 #[cfg(feature = "clipboard")]
                 self.clipboards.remove(entity);
             }
