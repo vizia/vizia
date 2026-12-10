@@ -906,9 +906,12 @@ impl ApplicationHandler<UserEvent> for Application {
                         WindowEvent::MouseScroll(x, y)
                     }
                     winit::event::MouseScrollDelta::PixelDelta(pos) => {
+                        // A line is as many pixels as a scrollview scrolls per wheel notch, so that
+                        // scrolling by pixels, as with a touchpad, follows the fingers.
+                        let pixels_per_line = self.cx.environment().scroll_speed.get().max(1.0);
                         WindowEvent::MouseScroll(
-                            pos.x as f32 / 20.0,
-                            pos.y as f32 / 20.0, // this number calibrated for wayland
+                            pos.x as f32 / pixels_per_line,
+                            pos.y as f32 / pixels_per_line,
                         )
                     }
                 };

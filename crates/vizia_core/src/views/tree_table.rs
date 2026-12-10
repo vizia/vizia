@@ -523,45 +523,53 @@ where
                     KeyChord::new(Modifiers::empty(), Code::ArrowRight),
                     KeymapEntry::new("Focus Right", |cx| {
                         cx.emit(TreeTableEvent::<K, Id>::FocusRight)
-                    }),
+                    })
+                    .consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::empty(), Code::ArrowLeft),
                     KeymapEntry::new("Focus Left", |cx| {
                         cx.emit(TreeTableEvent::<K, Id>::FocusLeft)
-                    }),
+                    })
+                    .consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::empty(), Code::ArrowUp),
-                    KeymapEntry::new("Focus Up", |cx| cx.emit(TreeTableEvent::<K, Id>::FocusUp)),
+                    KeymapEntry::new("Focus Up", |cx| cx.emit(TreeTableEvent::<K, Id>::FocusUp))
+                        .consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::empty(), Code::ArrowDown),
                     KeymapEntry::new("Focus Down", |cx| {
                         cx.emit(TreeTableEvent::<K, Id>::FocusDown)
-                    }),
+                    })
+                    .consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::empty(), Code::Home),
                     KeymapEntry::new("Focus Home", |cx| {
                         cx.emit(TreeTableEvent::<K, Id>::FocusHome)
-                    }),
+                    })
+                    .consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::empty(), Code::End),
-                    KeymapEntry::new("Focus End", |cx| cx.emit(TreeTableEvent::<K, Id>::FocusEnd)),
+                    KeymapEntry::new("Focus End", |cx| cx.emit(TreeTableEvent::<K, Id>::FocusEnd))
+                        .consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::empty(), Code::PageUp),
                     KeymapEntry::new("Focus Page Up", |cx| {
                         cx.emit(TreeTableEvent::<K, Id>::PageUp)
-                    }),
+                    })
+                    .consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::empty(), Code::PageDown),
                     KeymapEntry::new("Focus Page Down", |cx| {
                         cx.emit(TreeTableEvent::<K, Id>::PageDown)
-                    }),
+                    })
+                    .consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::CTRL, Code::Home),
@@ -680,6 +688,10 @@ where
                                 },
                             )
                             .width(width_signal)
+                            .toggle_class(
+                                "not-resizable",
+                                resizable_columns.map(move |enabled| !*enabled || !resizable.get()),
+                            )
                             .min_width(min_width.map(|value| Pixels(*value)));
                         }
                     }

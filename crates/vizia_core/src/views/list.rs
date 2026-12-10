@@ -59,6 +59,8 @@ pub struct List {
     selection_follows_focus: Signal<bool>,
     /// Whether pressing Space should select the focused item.
     space_selects_focused: Signal<bool>,
+    /// Whether setting the selection also focuses the selected item when no item has focus.
+    selection_sets_focus: Signal<bool>,
     /// Minimum number of selected items.
     min_selected: Signal<usize>,
     /// Maximum number of selected items.
@@ -85,6 +87,8 @@ pub struct List {
     show_vertical_scrollbar: Signal<bool>,
     /// Whether focused list items should show focus visibility.
     focus_visibility: Signal<bool>,
+    /// The accessibility role of the list items.
+    item_role: Signal<Role>,
     /// Returns the searchable text for each item index when type-ahead is enabled.
     type_ahead_text: Option<Box<dyn Fn(&mut EventContext, usize) -> Option<String>>>,
     /// Buffered type-ahead query built from rapid character input.
@@ -109,6 +113,7 @@ struct ListItemsBinding<T: 'static> {
     selection: Signal<BTreeSet<usize>>,
     focused: Signal<Option<usize>>,
     focus_visibility: Signal<bool>,
+    item_role: Signal<Role>,
     /// Internal signals for each list item.
     item_signals: Vec<Signal<T>>,
     /// Entity IDs of the ListItem views.
@@ -138,6 +143,7 @@ struct CustomListItemsBinding<T: 'static> {
 }
 
 impl<T: PartialEq + Clone + 'static> ListItemsBinding<T> {
+    #[allow(clippy::too_many_arguments)]
     fn create<S, V>(
         cx: &mut Context,
         list_entity: Entity,
@@ -145,6 +151,7 @@ impl<T: PartialEq + Clone + 'static> ListItemsBinding<T> {
         selection: Signal<BTreeSet<usize>>,
         focused: Signal<Option<usize>>,
         focus_visibility: Signal<bool>,
+        item_role: Signal<Role>,
         item_content: Rc<dyn Fn(&mut Context, usize, Signal<T>)>,
     ) where
         S: SignalGet<V> + SignalWith<V> + Copy + 'static,
@@ -175,6 +182,7 @@ impl<T: PartialEq + Clone + 'static> ListItemsBinding<T> {
             selection,
             focused,
             focus_visibility,
+            item_role,
             item_signals: Vec::new(),
             item_entities: Vec::new(),
             prev_values: Vec::new(),
@@ -212,12 +220,22 @@ impl<T: PartialEq + Clone + 'static> ListItemsBinding<T> {
         let selection = self.selection;
         let focused = self.focused;
         let focus_visibility = self.focus_visibility;
+        let item_role = self.item_role;
 
         cx.with_current(self.entity, |cx| {
-            created = ListItem::new(cx, index, signal, selection, focused, focus_visibility, {
-                let item_content = item_content.clone();
-                move |cx, index, item| (item_content)(cx, index, item)
-            })
+            created = ListItem::with_role(
+                cx,
+                index,
+                signal,
+                selection,
+                focused,
+                focus_visibility,
+                item_role,
+                {
+                    let item_content = item_content.clone();
+                    move |cx, index, item| (item_content)(cx, index, item)
+                },
+            )
             .entity();
         });
 
@@ -569,6 +587,7 @@ impl List {
         let show_horizontal_scrollbar = Signal::new(true);
         let show_vertical_scrollbar = Signal::new(true);
         let focus_visibility = Signal::new(false);
+        let item_role = Signal::new(Role::ListBoxOption);
 
         Self {
             num_items: 0,
@@ -577,6 +596,7 @@ impl List {
             focused,
             selection_follows_focus: Signal::new(false),
             space_selects_focused: Signal::new(true),
+            selection_sets_focus: Signal::new(true),
             min_selected,
             max_selected,
             orientation,
@@ -590,6 +610,7 @@ impl List {
             show_horizontal_scrollbar,
             show_vertical_scrollbar,
             focus_visibility,
+            item_role,
             type_ahead_text: None,
             type_ahead_buffer: String::new(),
             type_ahead_last_input: None,
@@ -601,19 +622,20 @@ impl List {
             Keymap::from(vec![
                 (
                     KeyChord::new(Modifiers::empty(), Code::ArrowDown),
-                    KeymapEntry::new("Focus Next", |cx| cx.emit(ListEvent::FocusNext)),
+                    KeymapEntry::new("Focus Next", |cx| cx.emit(ListEvent::FocusNext)).consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::empty(), Code::ArrowUp),
-                    KeymapEntry::new("Focus Previous", |cx| cx.emit(ListEvent::FocusPrev)),
+                    KeymapEntry::new("Focus Previous", |cx| cx.emit(ListEvent::FocusPrev))
+                        .consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::empty(), Code::Home),
-                    KeymapEntry::new("Focus First", |cx| cx.emit(ListEvent::FocusFirst)),
+                    KeymapEntry::new("Focus First", |cx| cx.emit(ListEvent::FocusFirst)).consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::empty(), Code::End),
-                    KeymapEntry::new("Focus Last", |cx| cx.emit(ListEvent::FocusLast)),
+                    KeymapEntry::new("Focus Last", |cx| cx.emit(ListEvent::FocusLast)).consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::empty(), Code::Enter),
@@ -637,12 +659,14 @@ impl List {
 
                     cx.emit(KeymapEvent::InsertAction(
                         KeyChord::new(Modifiers::empty(), Code::ArrowRight),
-                        KeymapEntry::new("Focus Next", |cx| cx.emit(ListEvent::FocusNext)),
+                        KeymapEntry::new("Focus Next", |cx| cx.emit(ListEvent::FocusNext))
+                            .consume(),
                     ));
 
                     cx.emit(KeymapEvent::InsertAction(
                         KeyChord::new(Modifiers::empty(), Code::ArrowLeft),
-                        KeymapEntry::new("Focus Previous", |cx| cx.emit(ListEvent::FocusPrev)),
+                        KeymapEntry::new("Focus Previous", |cx| cx.emit(ListEvent::FocusPrev))
+                            .consume(),
                     ));
                 } else {
                     cx.emit(KeymapEvent::RemoveAction(
@@ -657,12 +681,14 @@ impl List {
 
                     cx.emit(KeymapEvent::InsertAction(
                         KeyChord::new(Modifiers::empty(), Code::ArrowDown),
-                        KeymapEntry::new("Focus Next", |cx| cx.emit(ListEvent::FocusNext)),
+                        KeymapEntry::new("Focus Next", |cx| cx.emit(ListEvent::FocusNext))
+                            .consume(),
                     ));
 
                     cx.emit(KeymapEvent::InsertAction(
                         KeyChord::new(Modifiers::empty(), Code::ArrowUp),
-                        KeymapEntry::new("Focus Previous", |cx| cx.emit(ListEvent::FocusPrev)),
+                        KeymapEntry::new("Focus Previous", |cx| cx.emit(ListEvent::FocusPrev))
+                            .consume(),
                     ));
                 }
             });
@@ -676,9 +702,11 @@ impl List {
                     selection,
                     focused,
                     focus_visibility,
+                    item_role,
                     content.clone(),
                 );
             })
+            .keyboard_scrollable(false)
             .show_horizontal_scrollbar(show_horizontal_scrollbar)
             .show_vertical_scrollbar(show_vertical_scrollbar)
             .scroll_to_cursor(scroll_to_cursor)
@@ -764,6 +792,7 @@ impl List {
             focused,
             selection_follows_focus: Signal::new(false),
             space_selects_focused: Signal::new(true),
+            selection_sets_focus: Signal::new(true),
             min_selected,
             max_selected,
             orientation,
@@ -777,6 +806,7 @@ impl List {
             show_horizontal_scrollbar,
             show_vertical_scrollbar,
             focus_visibility,
+            item_role: Signal::new(Role::ListBoxOption),
             type_ahead_text: None,
             type_ahead_buffer: String::new(),
             type_ahead_last_input: None,
@@ -788,19 +818,20 @@ impl List {
             Keymap::from(vec![
                 (
                     KeyChord::new(Modifiers::empty(), Code::ArrowDown),
-                    KeymapEntry::new("Focus Next", |cx| cx.emit(ListEvent::FocusNext)),
+                    KeymapEntry::new("Focus Next", |cx| cx.emit(ListEvent::FocusNext)).consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::empty(), Code::ArrowUp),
-                    KeymapEntry::new("Focus Previous", |cx| cx.emit(ListEvent::FocusPrev)),
+                    KeymapEntry::new("Focus Previous", |cx| cx.emit(ListEvent::FocusPrev))
+                        .consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::empty(), Code::Home),
-                    KeymapEntry::new("Focus First", |cx| cx.emit(ListEvent::FocusFirst)),
+                    KeymapEntry::new("Focus First", |cx| cx.emit(ListEvent::FocusFirst)).consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::empty(), Code::End),
-                    KeymapEntry::new("Focus Last", |cx| cx.emit(ListEvent::FocusLast)),
+                    KeymapEntry::new("Focus Last", |cx| cx.emit(ListEvent::FocusLast)).consume(),
                 ),
                 (
                     KeyChord::new(Modifiers::empty(), Code::Enter),
@@ -824,12 +855,14 @@ impl List {
 
                     cx.emit(KeymapEvent::InsertAction(
                         KeyChord::new(Modifiers::empty(), Code::ArrowRight),
-                        KeymapEntry::new("Focus Next", |cx| cx.emit(ListEvent::FocusNext)),
+                        KeymapEntry::new("Focus Next", |cx| cx.emit(ListEvent::FocusNext))
+                            .consume(),
                     ));
 
                     cx.emit(KeymapEvent::InsertAction(
                         KeyChord::new(Modifiers::empty(), Code::ArrowLeft),
-                        KeymapEntry::new("Focus Previous", |cx| cx.emit(ListEvent::FocusPrev)),
+                        KeymapEntry::new("Focus Previous", |cx| cx.emit(ListEvent::FocusPrev))
+                            .consume(),
                     ));
                 } else {
                     cx.emit(KeymapEvent::RemoveAction(
@@ -844,12 +877,14 @@ impl List {
 
                     cx.emit(KeymapEvent::InsertAction(
                         KeyChord::new(Modifiers::empty(), Code::ArrowDown),
-                        KeymapEntry::new("Focus Next", |cx| cx.emit(ListEvent::FocusNext)),
+                        KeymapEntry::new("Focus Next", |cx| cx.emit(ListEvent::FocusNext))
+                            .consume(),
                     ));
 
                     cx.emit(KeymapEvent::InsertAction(
                         KeyChord::new(Modifiers::empty(), Code::ArrowUp),
-                        KeymapEntry::new("Focus Previous", |cx| cx.emit(ListEvent::FocusPrev)),
+                        KeymapEntry::new("Focus Previous", |cx| cx.emit(ListEvent::FocusPrev))
+                            .consume(),
                     ));
                 }
             });
@@ -864,6 +899,7 @@ impl List {
                     content.clone(),
                 );
             })
+            .keyboard_scrollable(false)
             .show_horizontal_scrollbar(show_horizontal_scrollbar)
             .show_vertical_scrollbar(show_vertical_scrollbar)
             .scroll_to_cursor(scroll_to_cursor)
@@ -1145,6 +1181,19 @@ pub trait ListModifiers: Sized {
         flag: impl Res<U> + 'static,
     ) -> Self;
 
+    /// Sets whether setting the selection also focuses the selected item when no item has focus.
+    ///
+    /// This is enabled by default. Disable it for a list which shows a selection while keyboard focus
+    /// stays elsewhere, such as the options of a combobox whose textbox keeps focus. This must be set
+    /// before the selection.
+    fn selection_sets_focus(self, flag: bool) -> Self;
+
+    /// Sets the accessibility role of the list items, which is a list box option by default.
+    ///
+    /// Use this when the list is part of a view with different semantics, such as `Role::Row` for the items of
+    /// a table.
+    fn item_role(self, role: Role) -> Self;
+
     /// Sets the orientation of the list.
     fn horizontal<U: Into<bool> + Clone + 'static>(self, horizontal: impl Res<U> + 'static)
     -> Self;
@@ -1194,9 +1243,13 @@ impl ListModifiers for Handle<'_, List> {
                         selection.insert(idx);
                     }
 
-                    let focused = previous_focused
-                        .filter(|idx| *idx < list.num_items)
-                        .or_else(|| selection.iter().next_back().copied());
+                    let focused =
+                        previous_focused.filter(|idx| *idx < list.num_items).or_else(|| {
+                            list.selection_sets_focus
+                                .get()
+                                .then(|| selection.iter().next_back().copied())
+                                .flatten()
+                        });
 
                     list.selection.set(selection);
                     list.focused.set(focused);
@@ -1289,6 +1342,14 @@ impl ListModifiers for Handle<'_, List> {
             let s = space_selects_focused.into();
             handle.modify(|list: &mut List| list.space_selects_focused.set(s));
         })
+    }
+
+    fn selection_sets_focus(self, flag: bool) -> Self {
+        self.modify(|list| list.selection_sets_focus.set(flag))
+    }
+
+    fn item_role(self, role: Role) -> Self {
+        self.modify(|list| list.item_role.set(role))
     }
 
     fn horizontal<U: Into<bool> + Clone + 'static>(
@@ -1396,6 +1457,30 @@ impl ListItem {
         focus_visibility: impl Res<bool> + Copy + 'static,
         item_content: impl 'static + Fn(&mut Context, usize, M),
     ) -> Handle<'a, Self> {
+        Self::with_role(
+            cx,
+            index,
+            item,
+            selection,
+            focused,
+            focus_visibility,
+            Signal::new(Role::ListBoxOption),
+            item_content,
+        )
+    }
+
+    /// Create a new [ListItem] view with an accessibility role other than the default list box option.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_role<'a, T: Clone + 'static, M: SignalGet<T> + 'static>(
+        cx: &'a mut Context,
+        index: usize,
+        item: M,
+        selection: impl SignalMap<BTreeSet<usize>> + SignalGet<BTreeSet<usize>>,
+        focused: impl SignalMap<Option<usize>>,
+        focus_visibility: impl Res<bool> + Copy + 'static,
+        item_role: Signal<Role>,
+        item_content: impl 'static + Fn(&mut Context, usize, M),
+    ) -> Handle<'a, Self> {
         let is_focused =
             focused.map(move |focused| focused.as_ref().is_some_and(|f| *f == index)).get();
         let focused_signal =
@@ -1405,12 +1490,20 @@ impl ListItem {
             .build(cx, move |cx| {
                 item_content(cx, index, item);
             })
-            .role(Role::ListBoxOption)
+            .bind(item_role, move |handle| {
+                let role = item_role.get();
+                let entity = handle.entity();
+                handle.cx.style.role.insert(entity, role);
+                handle.cx.style.needs_access_update(entity);
+            })
             .focusable(true)
             .navigable(false)
             .toggle_class("focused", focused_signal)
             .focused_with_visibility(focused_signal, focus_visibility)
             .checked(selection.map(move |selection| selection.contains(&index)))
+            // An option is selected, not toggled, for assistive technology.
+            .checkable(false)
+            .selected(is_selected)
             .bind(focused_signal, move |handle| {
                 let focused = focused_signal.get();
                 if focused != is_focused {
@@ -1524,6 +1617,37 @@ mod tests {
         (focused.take(), selected.take())
     }
 
+    /// Returns the focused index of a list of three items after its selection is set to the second item.
+    fn focused_after_selecting_second_item(selection_sets_focus: bool) -> Option<usize> {
+        use crate::context::WindowState;
+        use crate::events::EventManager;
+
+        let mut cx = Context::default();
+        cx.windows.insert(Entity::root(), WindowState::default());
+
+        let list = Signal::new(vec![0u32, 1, 2]);
+        let list_entity = List::new(&mut cx, list, |cx, _, item| {
+            Label::new(cx, item);
+        })
+        .selectable(Selectable::Single)
+        .selection_sets_focus(selection_sets_focus)
+        .selection(Signal::new(vec![1usize]))
+        .entity();
+        EventManager::new().flush_events(&mut cx, |_| {});
+
+        cx.views.get(&list_entity).unwrap().downcast_ref::<List>().unwrap().focused.get()
+    }
+
+    #[test]
+    fn setting_the_selection_focuses_the_selected_item_by_default() {
+        assert_eq!(focused_after_selecting_second_item(true), Some(1));
+    }
+
+    #[test]
+    fn setting_the_selection_does_not_focus_an_item_when_disabled() {
+        assert_eq!(focused_after_selecting_second_item(false), None);
+    }
+
     #[test]
     fn focus_next_on_an_empty_list_focuses_nothing() {
         assert_eq!(focus_and_select_callbacks(0, [ListEvent::FocusNext]), (vec![], vec![]));
@@ -1547,6 +1671,72 @@ mod tests {
         assert_eq!(
             focus_and_select_callbacks(3, [ListEvent::FocusPrev, ListEvent::FocusPrev]),
             (vec![2, 1], vec![2, 1])
+        );
+    }
+
+    /// The accessibility roles of the items of a list of two items, after `item_role` is applied if given.
+    fn item_roles(item_role: Option<Role>) -> Vec<Role> {
+        use crate::accessibility::IntoNode;
+        use crate::context::WindowState;
+        use crate::events::EventManager;
+        use crate::systems::accessibility::initial_accessibility_system;
+
+        let mut cx = Context::default();
+        cx.windows.insert(Entity::root(), WindowState::default());
+        let handle = List::new(&mut cx, Signal::new(vec![0u32, 1]), |cx, _, item| {
+            Label::new(cx, item);
+        });
+        let list = handle.entity();
+        if let Some(role) = item_role {
+            handle.item_role(role);
+        }
+        vizia_reactive::Runtime::drain_pending_work();
+        EventManager::new().flush_events(&mut cx, |_| {});
+        vizia_reactive::Runtime::drain_pending_work();
+
+        let update = initial_accessibility_system(&mut cx);
+        vizia_storage::TreeIterator::subtree(&cx.tree, list)
+            .filter(|entity| {
+                cx.views.get(entity).is_some_and(|view| view.element() == Some("list-item"))
+            })
+            .filter_map(|entity| {
+                update
+                    .nodes
+                    .iter()
+                    .find(|(id, _)| *id == entity.accesskit_id())
+                    .map(|(_, n)| n.role())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn items_are_list_box_options_unless_given_another_role() {
+        assert_eq!(item_roles(None), vec![Role::ListBoxOption; 2]);
+        assert_eq!(item_roles(Some(Role::Row)), vec![Role::Row; 2]);
+    }
+
+    #[test]
+    fn row_and_column_modifiers_set_the_accessibility_indices_and_counts() {
+        use crate::accessibility::IntoNode;
+        use crate::context::WindowState;
+        use crate::systems::accessibility::initial_accessibility_system;
+
+        let mut cx = Context::default();
+        cx.windows.insert(Entity::root(), WindowState::default());
+        let entity = Element::new(&mut cx)
+            .role(Role::Cell)
+            .row_index(2usize)
+            .column_index(1usize)
+            .row_count(10usize)
+            .column_count(4usize)
+            .entity();
+
+        let update = initial_accessibility_system(&mut cx);
+        let (_, node) = update.nodes.iter().find(|(id, _)| *id == entity.accesskit_id()).unwrap();
+
+        assert_eq!(
+            (node.row_index(), node.column_index(), node.row_count(), node.column_count()),
+            (Some(2), Some(1), Some(10), Some(4))
         );
     }
 }

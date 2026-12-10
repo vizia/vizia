@@ -60,7 +60,7 @@
 //! Element::new(cx).class("foo");
 //! ```
 
-use accesskit::SortDirection;
+use accesskit::{HasPopup, SortDirection};
 use hashbrown::{HashMap, HashSet};
 use indexmap::IndexMap;
 use log::warn;
@@ -273,12 +273,17 @@ pub struct Style {
     pub(crate) controls: SparseSet<String>,
     pub(crate) active_descendant: SparseSet<String>,
     pub(crate) expanded: SparseSet<bool>,
+    pub(crate) has_popup: SparseSet<HasPopup>,
     pub(crate) selected: SparseSet<bool>,
     pub(crate) multiselectable: SparseSet<bool>,
     pub(crate) sort_direction: SparseSet<SortDirection>,
     pub(crate) level: SparseSet<usize>,
     pub(crate) size_of_set: SparseSet<usize>,
     pub(crate) position_in_set: SparseSet<usize>,
+    pub(crate) row_count: SparseSet<usize>,
+    pub(crate) column_count: SparseSet<usize>,
+    pub(crate) row_index: SparseSet<usize>,
+    pub(crate) column_index: SparseSet<usize>,
     pub(crate) hidden: SparseSet<bool>,
     pub(crate) orientation: SparseSet<Orientation>,
     pub(crate) text_value: SparseSet<String>,
@@ -3427,12 +3432,17 @@ impl Style {
         self.controls.remove(entity);
         self.active_descendant.remove(entity);
         self.expanded.remove(entity);
+        self.has_popup.remove(entity);
         self.selected.remove(entity);
         self.multiselectable.remove(entity);
         self.sort_direction.remove(entity);
         self.level.remove(entity);
         self.size_of_set.remove(entity);
         self.position_in_set.remove(entity);
+        self.row_count.remove(entity);
+        self.column_count.remove(entity);
+        self.row_index.remove(entity);
+        self.column_index.remove(entity);
         self.hidden.remove(entity);
         self.orientation.remove(entity);
         self.text_value.remove(entity);

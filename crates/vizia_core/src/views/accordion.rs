@@ -210,3 +210,127 @@ impl AccordionPair {
         Self { header: Box::new(header), content: Box::new(content) }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::WindowState;
+    use crate::events::EventManager;
+
+    struct Fixture {
+        cx: Context,
+        accordion: Entity,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let mut cx = Context::default();
+            cx.add_built_in_styles();
+            cx.windows.insert(Entity::root(), WindowState::default());
+            let items = Signal::new(vec!["One", "Two", "Three"]);
+            let open_indices = Signal::new(vec![0usize]);
+            let accordion = Accordion::new(&mut cx, items, |_cx, _index, item| {
+                AccordionPair::new(
+                    move |cx| {
+                        Label::new(cx, item).hoverable(false);
+                    },
+                    move |cx| {
+                        Label::new(cx, "Some content which is long enough to wrap")
+                            .hoverable(false)
+                            .width(Stretch(1.0));
+                    },
+                )
+            })
+            .open(open_indices)
+            .on_toggle(move |_cx, index, is_open| {
+                open_indices.update(|indices| {
+                    indices.clear();
+                    if is_open {
+                        indices.push(index);
+                    }
+                });
+            })
+            .entity();
+            let mut fixture = Self { cx, accordion };
+            fixture.flush();
+            crate::systems::style_system(&mut fixture.cx);
+            fixture
+        }
+
+        fn flush(&mut self) {
+            EventManager::new().flush_events(&mut self.cx, |_| {});
+        }
+
+        fn header(&self, index: usize) -> Entity {
+            let accordion =
+                self.cx.views.get(&self.accordion).unwrap().downcast_ref::<Accordion>().unwrap();
+            accordion.header_entities[index]
+        }
+
+        fn content(&self, index: usize) -> Entity {
+            let collapsible = self.cx.tree.get_parent(self.header(index)).unwrap();
+            self.cx.entity_identifiers.get(&format!("{}", collapsible)).copied().unwrap()
+        }
+
+        /// Runs a frame like the application's event loop.
+        fn frame(&mut self) {
+            vizia_reactive::Runtime::drain_pending_work();
+            self.flush();
+            crate::systems::style_system(&mut self.cx);
+            crate::systems::animation_system(&mut self.cx);
+            crate::systems::layout_system(&mut self.cx);
+        }
+
+        fn toggle(&mut self, index: usize) {
+            let header = self.header(index);
+            self.cx.focused = header;
+            for event in
+                [WindowEvent::KeyDown(Code::Enter, None), WindowEvent::KeyUp(Code::Enter, None)]
+            {
+                self.cx.send_event(
+                    Event::new(event).origin(Entity::root()).propagate(Propagation::Up),
+                );
+                self.flush();
+            }
+        }
+
+        fn settle(&mut self, millis: u64) {
+            let end = std::time::Instant::now() + std::time::Duration::from_millis(millis);
+            while std::time::Instant::now() < end {
+                self.frame();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+
+        /// The animated max height of a section's content, or `None` when it isn't a pixel value.
+        fn animated_height(&self, index: usize) -> Option<f32> {
+            match self.cx.style.max_height.get(self.content(index)) {
+                Some(Units::Pixels(height)) => Some(*height),
+                _ => None,
+            }
+        }
+    }
+
+    #[test]
+    fn every_change_of_the_open_section_animates_the_opening_and_the_closing_section() {
+        let mut fixture = Fixture::new();
+        fixture.settle(260);
+        fixture.toggle(1);
+        fixture.settle(260);
+
+        // Sections which already finished animating once must animate again.
+        let mut open = 1;
+        for target in [2, 0, 1, 2] {
+            fixture.toggle(target);
+            fixture.settle(40);
+
+            let opening = fixture.animated_height(target);
+            let closing = fixture.animated_height(open);
+            assert!(opening.is_some_and(|h| h > 0.0 && h < 100.0), "opening {target}: {opening:?}");
+            assert!(closing.is_some_and(|h| h > 0.0 && h < 129.0), "closing {open}: {closing:?}");
+
+            fixture.settle(260);
+            open = target;
+        }
+    }
+}

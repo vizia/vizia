@@ -218,14 +218,32 @@ pub(crate) fn layout_system(cx: &mut Context) {
     if (hover_geometry_affected || transform_hover_changed || clipping_hover_changed)
         && cx.captured.is_null()
         && let Some(proxy) = &cx.event_proxy
+        && let Some(window) = hover_refresh_window(&cx.tree, cx.hovered, cx.windows.keys().copied())
     {
+        // The hover of a window is tested against that window's views, so the refresh has to come from it.
         let event = ProxyEvent::new(InternalEvent::RefreshHover)
             .target(Entity::root())
-            .origin(Entity::root())
+            .origin(window)
             .propagate(Propagation::Up);
 
         proxy.send(event).expect("Failed to send event");
     }
+}
+
+/// Returns the window whose hover to refresh: the one containing the hovered view, or otherwise the first window.
+fn hover_refresh_window(
+    tree: &Tree<Entity>,
+    hovered: Entity,
+    windows: impl Iterator<Item = Entity>,
+) -> Option<Entity> {
+    let windows: Vec<Entity> = windows.collect();
+    let containing = if windows.contains(&hovered) {
+        Some(hovered)
+    } else {
+        tree.get_parent_window(hovered).filter(|window| windows.contains(window))
+    };
+
+    containing.or_else(|| windows.into_iter().min_by_key(|window| window.index()))
 }
 
 fn visit_entity(cx: &mut EventContext, entity: Entity, event: &mut Event) {
@@ -262,7 +280,7 @@ fn visit_entity(cx: &mut EventContext, entity: Entity, event: &mut Event) {
 
 #[cfg(test)]
 mod tests {
-    use super::hover_geometry_changed;
+    use super::{hover_geometry_changed, hover_refresh_window};
     use crate::prelude::*;
 
     #[test]
@@ -273,5 +291,34 @@ mod tests {
         assert!(hover_geometry_changed(hovered, hovered, GeoChanged::POSY_CHANGED));
         assert!(!hover_geometry_changed(hovered, hovered, GeoChanged::empty()));
         assert!(!hover_geometry_changed(Entity::null(), hovered, GeoChanged::WIDTH_CHANGED));
+    }
+
+    #[test]
+    fn hover_is_refreshed_in_the_window_containing_the_hovered_view() {
+        let mut cx = Context::default();
+        let window = Element::new(&mut cx).entity();
+        cx.tree.set_window(window, true);
+        let inside = cx.with_current(window, |cx| Element::new(cx).entity());
+        let other = Element::new(&mut cx).entity();
+        cx.tree.set_window(other, true);
+        let other_inside = cx.with_current(other, |cx| Element::new(cx).entity());
+        let windows = [window, other];
+
+        // The root is not a window here, as in an application which creates its windows explicitly, so a
+        // refresh from it would find nothing under the cursor.
+        let refresh = |hovered| hover_refresh_window(&cx.tree, hovered, windows.into_iter());
+        assert_eq!(refresh(inside), Some(window));
+        assert_eq!(refresh(other_inside), Some(other));
+        assert_eq!(refresh(other), Some(other));
+        assert_eq!(refresh(Entity::root()), Some(window));
+        assert_eq!(refresh(Entity::null()), Some(window));
+    }
+
+    #[test]
+    fn hover_is_refreshed_in_the_root_window_when_it_is_the_only_one() {
+        let cx = Context::default();
+        let hover = |hovered| hover_refresh_window(&cx.tree, hovered, [Entity::root()].into_iter());
+        assert_eq!(hover(Entity::root()), Some(Entity::root()));
+        assert_eq!(hover(Entity::null()), Some(Entity::root()));
     }
 }

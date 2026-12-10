@@ -4,6 +4,9 @@ use crate::prelude::*;
 
 /// A view which presents an image.
 ///
+/// The image is exposed to assistive technology as an image. Describe it with the `name` modifier, or hide a
+/// decorative image with the `hidden` modifier.
+///
 /// The image URL can be static or reactive (via a Signal). Loading and error
 /// UI can be composed externally with `Binding` and `LoadingStatus`.
 pub struct Image {}
@@ -21,7 +24,7 @@ impl Image {
             BackgroundImage::Url(Url { url: path.into() })
         });
 
-        let handle = Self {}.build(cx, |_| {});
+        let handle = Self {}.build(cx, |_| {}).role(Role::Image);
 
         handle.background_image(img)
     }
@@ -66,5 +69,17 @@ impl Svg {
 impl View for Svg {
     fn element(&self) -> Option<&'static str> {
         Some("svg")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_image_is_exposed_as_an_image() {
+        let mut cx = Context::default();
+        let image = Image::new(&mut cx, "picture.png").entity();
+        assert_eq!(cx.style.role.get(image), Some(&Role::Image));
     }
 }

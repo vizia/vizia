@@ -22,6 +22,11 @@ pub enum ThemeMode {
 
 use crate::{context::EventContext, events::Event};
 
+/// The default distance, in logical pixels, which a scrollview scrolls for each notch of a mouse wheel.
+///
+/// This is about three lines of text, which is how far the Windows default scrolls.
+pub const DEFAULT_SCROLL_SPEED: f32 = 60.0;
+
 /// A model for system specific state which can be accessed by any model or view.
 pub struct Environment {
     /// The locale used for localization.
@@ -40,6 +45,11 @@ pub struct Environment {
     pub(crate) caret_timer: Timer,
     /// The distance the mouse has to be dragged to start a drag operation.
     pub drag_distance: Signal<u32>,
+    /// The distance, in logical pixels, which a scrollview scrolls for each notch of a mouse wheel.
+    ///
+    /// Assistive technologies such as eye-gaze scrolling send ordinary wheel events, so this lets users who rely
+    /// on them scroll faster or slower. Scrolling by pixel deltas, such as a touchpad, is not affected.
+    pub scroll_speed: Signal<f32>,
     /// Whether the layout debug overlay is enabled. When set, views which underwent layout in the
     /// most recent layout pass are outlined in orange until the next layout pass.
     pub debug_layout: bool,
@@ -106,6 +116,7 @@ impl Environment {
             system_theme_mode: detect_theme(),
             caret_timer,
             drag_distance: Signal::new(4),
+            scroll_speed: Signal::new(DEFAULT_SCROLL_SPEED),
             debug_layout: false,
         }
     }
@@ -139,6 +150,8 @@ pub enum EnvironmentEvent {
     SetTooltipDelay(Duration),
     /// Set the distance the mouse has to be dragged to start a drag operation.
     SetDragDistance(u32),
+    /// Set the distance, in logical pixels, which a scrollview scrolls for each notch of a mouse wheel.
+    SetScrollSpeed(f32),
     /// Enable or disable the layout debug overlay.
     SetDebugLayout(bool),
     /// Toggle the layout debug overlay on or off.
@@ -204,6 +217,10 @@ impl Model for Environment {
 
             EnvironmentEvent::SetDragDistance(distance) => {
                 self.drag_distance.set_if_changed(distance);
+            }
+
+            EnvironmentEvent::SetScrollSpeed(speed) => {
+                self.scroll_speed.set_if_changed(speed.max(0.0));
             }
 
             EnvironmentEvent::SetDebugLayout(enabled) => {

@@ -30,6 +30,7 @@ impl Chip {
                     if has_close.get() {
                         let on_close = cx.data::<Chip>().on_close.clone().unwrap();
                         Button::new(cx, |cx| Svg::new(cx, ICON_X))
+                            .name(Localized::new("chip-close-name"))
                             .class("close-icon")
                             .height(Pixels(16.0))
                             .width(Pixels(16.0))
@@ -101,5 +102,26 @@ impl Handle<'_, Chip> {
                 }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_close_button_of_a_chip_has_a_name() {
+        let mut cx = Context::default();
+        cx.add_built_in_translations();
+        let chip = Chip::new(&mut cx, "Chip").on_close(|_| {}).entity();
+        for _ in 0..2 {
+            vizia_reactive::Runtime::drain_pending_work();
+            crate::events::EventManager::new().flush_events(&mut cx, |_| {});
+        }
+
+        let button = vizia_storage::TreeIterator::subtree(&cx.tree, chip)
+            .find(|entity| cx.views.get(entity).and_then(|view| view.element()) == Some("button"))
+            .expect("a close button");
+        assert_eq!(cx.style.name.get(button).map(String::as_str), Some("Remove"));
     }
 }

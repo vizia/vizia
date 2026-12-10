@@ -23,6 +23,11 @@ pub fn accessibility_system(cx: &mut Context) {
             .collect::<Vec<_>>();
         cx.tree.sort_by_depth(&mut entities);
 
+        // All of the nodes are sent in one update so that a client never sees a tree where a node
+        // refers to a node which was removed by another entity's update, such as the `controls` of a
+        // combobox which refers to its popup.
+        let mut nodes = Vec::new();
+
         for entity in entities {
             let mut access_context = AccessContext {
                 current: entity,
@@ -34,29 +39,90 @@ pub fn accessibility_system(cx: &mut Context) {
             };
 
             if let Some(node) = get_access_node(&mut access_context, &mut cx.views, entity) {
-                let mut nodes = vec![(node.node_id(), node.node_builder)];
+                nodes.push((node.node_id(), node.node_builder));
 
                 // If child nodes were generated then append them to the nodes list
-                if !node.children.is_empty() {
-                    nodes.extend(
-                        node.children
-                            .into_iter()
-                            .map(|child_node| (child_node.node_id(), child_node.node_builder)),
-                    );
-                }
-
-                cx.tree_updates.push(Some(TreeUpdate {
-                    nodes,
-                    tree: None,
-                    tree_id: accesskit::TreeId::ROOT,
-                    focus: if cx.window_has_focus {
-                        cx.focused.accesskit_id()
-                    } else {
-                        NodeId(0u64)
-                    },
-                }));
+                nodes.extend(
+                    node.children
+                        .into_iter()
+                        .map(|child_node| (child_node.node_id(), child_node.node_builder)),
+                );
             }
         }
+
+        if !nodes.is_empty() {
+            cx.tree_updates.push(Some(TreeUpdate {
+                nodes,
+                tree: None,
+                tree_id: accesskit::TreeId::ROOT,
+                focus: if cx.window_has_focus { cx.focused.accesskit_id() } else { NodeId(0u64) },
+            }));
+        }
+    }
+
+    merge_tree_updates(cx);
+}
+
+/// Merges the pending tree updates into a single update.
+///
+/// A client of the accessibility tree can query it between two updates, so each update must leave
+/// the tree consistent. Views send their own update when they are built, while the properties of
+/// other nodes, such as the `controls` of a combobox which refers to its popup, are updated later.
+/// Applying these one at a time leaves nodes which refer to nodes that were already removed.
+///
+/// Where a node appears more than once, the last version of it is used. Nodes of views which were
+/// built and removed again before the update was sent are dropped, as a client rejects nodes which
+/// are not in the tree and are not a child of another node.
+fn merge_tree_updates(cx: &mut Context) {
+    if cx.tree_updates.len() < 2 {
+        return;
+    }
+
+    let mut nodes: Vec<(NodeId, Node)> = Vec::new();
+    let mut positions: HashMap<NodeId, usize> = HashMap::new();
+    let mut tree = None;
+    let mut focus = None;
+
+    for update in cx.tree_updates.drain(..).flatten() {
+        for (id, node) in update.nodes {
+            match positions.get(&id) {
+                Some(&position) => nodes[position].1 = node,
+                None => {
+                    positions.insert(id, nodes.len());
+                    nodes.push((id, node));
+                }
+            }
+        }
+        tree = update.tree.or(tree);
+        focus = Some(update.focus);
+    }
+
+    // Keep the nodes of views which are still in the tree, and the nodes they generate themselves,
+    // such as the lines of a textbox, which are only referred to by the children of those nodes.
+    let in_tree: hashbrown::HashSet<NodeId> =
+        LayoutTreeIterator::full(&cx.tree).map(|entity| entity.accesskit_id()).collect();
+    let mut keep: hashbrown::HashSet<NodeId> =
+        nodes.iter().map(|(id, _)| *id).filter(|id| in_tree.contains(id)).collect();
+    loop {
+        let kept = keep.len();
+        for (id, node) in &nodes {
+            if keep.contains(id) {
+                keep.extend(node.children().iter().copied());
+            }
+        }
+        if keep.len() == kept {
+            break;
+        }
+    }
+    nodes.retain(|(id, _)| keep.contains(id));
+
+    if let Some(focus) = focus {
+        cx.tree_updates.push(Some(TreeUpdate {
+            nodes,
+            tree,
+            tree_id: accesskit::TreeId::ROOT,
+            focus,
+        }));
     }
 }
 
@@ -186,6 +252,26 @@ pub(crate) fn get_access_node(
         node_builder.set_expanded(expanded);
     }
 
+    if let Some(has_popup) = cx.style.has_popup.get(entity).copied() {
+        node_builder.set_has_popup(has_popup);
+    }
+
+    // A button which reports an expanded state is a disclosure button, such as a collapsible header.
+    if cx.style.has_popup.get(entity).is_some()
+        || (role == Some(Role::Button) && has_expanded.is_some())
+    {
+        node_builder.add_action(if has_expanded == Some(true) {
+            Action::Collapse
+        } else {
+            Action::Expand
+        });
+    }
+
+    // A link is activated by clicking it, which a view with this role must handle.
+    if role == Some(Role::Link) {
+        node_builder.add_action(Action::Click);
+    }
+
     if let Some(selected) = cx.style.selected.get(entity).copied() {
         node_builder.set_selected(selected);
     }
@@ -214,6 +300,22 @@ pub(crate) fn get_access_node(
 
     if let Some(position_in_set) = cx.style.position_in_set.get(entity).copied() {
         node_builder.set_position_in_set(position_in_set);
+    }
+
+    if let Some(row_count) = cx.style.row_count.get(entity).copied() {
+        node_builder.set_row_count(row_count);
+    }
+
+    if let Some(column_count) = cx.style.column_count.get(entity).copied() {
+        node_builder.set_column_count(column_count);
+    }
+
+    if let Some(row_index) = cx.style.row_index.get(entity).copied() {
+        node_builder.set_row_index(row_index);
+    }
+
+    if let Some(column_index) = cx.style.column_index.get(entity).copied() {
+        node_builder.set_column_index(column_index);
     }
 
     if let Some(orientation) = cx.style.orientation.get(entity).copied() {

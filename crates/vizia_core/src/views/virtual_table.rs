@@ -3,8 +3,8 @@ use std::{marker::PhantomData, ops::Deref, rc::Rc, sync::Arc};
 use crate::prelude::*;
 
 use super::{
-    TableColumn, TableSortCycle, TableSortDirection, TableSortState, table::next_sort_direction,
-    table::sort_direction_for_column,
+    TableColumn, TableSortCycle, TableSortDirection, TableSortState, table::access_sort_direction,
+    table::grid_role, table::next_sort_direction, table::sort_direction_for_column,
 };
 
 /// A virtualized table view backed by [`VirtualList`] for large datasets.
@@ -96,7 +96,14 @@ where
             })
         });
 
-        Self {
+        let row_count = Memo::new(move |_| row_signal.with(|rows| rows.deref().len()) + 1);
+        let column_count = Memo::new(move |_| {
+            column_signal.with(|columns| {
+                columns.deref().iter().filter(|column| !column.hidden.get()).count()
+            })
+        });
+
+        let table = Self {
             rows: row_signal,
             _header: PhantomData,
             row_id,
@@ -144,22 +151,26 @@ where
                                 let header = header_content(cx, sort_direction);
 
                                 let column_key = column_key.clone();
-                                header.on_press(move |cx| {
-                                    if sortable.get() {
-                                        let current_direction = sort_direction_for_column(
-                                            sort_state.get().as_ref(),
-                                            &column_key,
-                                        );
-                                        let next_direction = next_sort_direction(
-                                            sort_cycle.get(),
-                                            current_direction,
-                                        );
-                                        cx.emit(VirtualTableEvent::RequestSort(
-                                            column_key.clone(),
-                                            next_direction,
-                                        ));
-                                    }
-                                });
+                                header
+                                    .role(Role::ColumnHeader)
+                                    .column_index(column_index)
+                                    .sort_direction(access_sort_direction(sort_direction))
+                                    .on_press(move |cx| {
+                                        if sortable.get() {
+                                            let current_direction = sort_direction_for_column(
+                                                sort_state.get().as_ref(),
+                                                &column_key,
+                                            );
+                                            let next_direction = next_sort_direction(
+                                                sort_cycle.get(),
+                                                current_direction,
+                                            );
+                                            cx.emit(VirtualTableEvent::RequestSort(
+                                                column_key.clone(),
+                                                next_direction,
+                                            ));
+                                        }
+                                    });
                             })
                             .class("table-header-cell")
                             .toggle_class("sortable", sortable)
@@ -181,22 +192,26 @@ where
                                     let header = header_content(cx, sort_direction);
 
                                     let column_key = column_key.clone();
-                                    header.on_press(move |cx| {
-                                        if sortable.get() {
-                                            let current_direction = sort_direction_for_column(
-                                                sort_state.get().as_ref(),
-                                                &column_key,
-                                            );
-                                            let next_direction = next_sort_direction(
-                                                sort_cycle.get(),
-                                                current_direction,
-                                            );
-                                            cx.emit(VirtualTableEvent::RequestSort(
-                                                column_key.clone(),
-                                                next_direction,
-                                            ));
-                                        }
-                                    });
+                                    header
+                                        .role(Role::ColumnHeader)
+                                        .column_index(column_index)
+                                        .sort_direction(access_sort_direction(sort_direction))
+                                        .on_press(move |cx| {
+                                            if sortable.get() {
+                                                let current_direction = sort_direction_for_column(
+                                                    sort_state.get().as_ref(),
+                                                    &column_key,
+                                                );
+                                                let next_direction = next_sort_direction(
+                                                    sort_cycle.get(),
+                                                    current_direction,
+                                                );
+                                                cx.emit(VirtualTableEvent::RequestSort(
+                                                    column_key.clone(),
+                                                    next_direction,
+                                                ));
+                                            }
+                                        });
                                 },
                             )
                             .class("table-header-cell")
@@ -215,11 +230,17 @@ where
                     }
                 })
                 .class("table-header-row")
+                .role(Role::Row)
+                .row_index(0usize)
                 .height(Auto)
                 .width(Stretch(1.0))
                 .min_width(Auto);
 
                 VirtualList::new(cx, row_signal, item_height, move |cx, row_index, row| {
+                    // The list item is the row; the header row is row 0.
+                    let row_entity = cx.current();
+                    cx.style.row_index.insert(row_entity, row_index + 1);
+                    cx.style.needs_access_update(row_entity);
                     HStack::new(cx, |cx| {
                         column_signal.with(|columns| {
                             let visible_columns = columns
@@ -235,18 +256,30 @@ where
                                 let is_last_column = column_index + 1 == visible_columns.len();
 
                                 if is_last_column {
-                                    VStack::new(cx, move |cx| {
-                                        cell_content(cx, row.map(|value| value.clone()));
-                                    })
-                                    .class("table-cell")
+                                    grid_role(
+                                        VStack::new(cx, move |cx| {
+                                            cell_content(cx, row.map(|value| value.clone()));
+                                        })
+                                        .class("table-cell"),
+                                        selectable,
+                                        Role::GridCell,
+                                        Role::Cell,
+                                    )
+                                    .column_index(column_index)
                                     .width(Stretch(1.0))
                                     .min_width(Auto)
                                     .height(Percentage(100.0));
                                 } else {
-                                    VStack::new(cx, move |cx| {
-                                        cell_content(cx, row.map(|value| value.clone()));
-                                    })
-                                    .class("table-cell")
+                                    grid_role(
+                                        VStack::new(cx, move |cx| {
+                                            cell_content(cx, row.map(|value| value.clone()));
+                                        })
+                                        .class("table-cell"),
+                                        selectable,
+                                        Role::GridCell,
+                                        Role::Cell,
+                                    )
+                                    .column_index(column_index)
                                     .width(width_signal.map(|value| Pixels(*value)))
                                     .min_width(min_width.map(|value| Pixels(*value)))
                                     .height(Percentage(100.0));
@@ -267,14 +300,19 @@ where
                 .height(Stretch(1.0))
                 .min_height(Auto)
                 .class("table-body")
+                .role(Role::RowGroup)
+                .item_role(Role::Row)
                 .selection(selected_indices)
                 .selectable(selectable)
                 .selection_follows_focus(selection_follows_focus)
                 .on_select(move |cx, index| cx.emit(VirtualTableEvent::<K>::SelectRow(index)));
             });
         })
-        .class("table")
-        .role(Role::Table)
+        .class("table");
+
+        grid_role(table, selectable, Role::Grid, Role::Table)
+            .row_count(row_count)
+            .column_count(column_count)
     }
 }
 
@@ -446,5 +484,62 @@ where
         self.modify(|table: &mut VirtualTable<T, V, Id, H, K>| {
             table.on_row_select = Some(Box::new(callback))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::table::test_support::*;
+    use super::*;
+    use crate::context::WindowState;
+    use accesskit::SortDirection as AccessSortDirection;
+
+    #[test]
+    fn a_virtual_table_has_a_header_row_of_column_headers_which_report_the_sort() {
+        let mut cx = Context::default();
+        cx.add_built_in_styles();
+        cx.windows.insert(Entity::root(), WindowState::default());
+        let sort =
+            TableSortState { key: "id".to_string(), direction: TableSortDirection::Descending };
+        let table =
+            VirtualTable::new(&mut cx, people(), columns(), 24.0, |person: &Person| person.id)
+                .sort_state(Signal::new(Some(sort)))
+                .entity();
+        settle(&mut cx);
+        let nodes = nodes(&mut cx, table);
+
+        assert_eq!(summary(&nodes), (vec![None, Some(AccessSortDirection::Descending)], 1, 3));
+    }
+
+    #[test]
+    fn a_virtual_table_is_a_grid_of_grid_cells_only_when_its_rows_are_selectable() {
+        let roles = |selectable| {
+            let mut cx = Context::default();
+            cx.add_built_in_styles();
+            cx.windows.insert(Entity::root(), WindowState::default());
+            let table =
+                VirtualTable::new(&mut cx, people(), columns(), 24.0, |person: &Person| person.id)
+                    .selectable(selectable)
+                    .entity();
+            settle(&mut cx);
+            table_roles(&nodes(&mut cx, table))
+        };
+
+        assert_eq!(roles(Selectable::None), (Role::Table, vec![Role::Cell; 4]));
+        assert_eq!(roles(Selectable::Single), (Role::Grid, vec![Role::GridCell; 4]));
+    }
+
+    #[test]
+    fn rows_and_cells_report_their_position_in_the_table() {
+        let mut cx = Context::default();
+        cx.add_built_in_styles();
+        cx.windows.insert(Entity::root(), WindowState::default());
+        let table =
+            VirtualTable::new(&mut cx, people(), columns(), 24.0, |person: &Person| person.id)
+                .entity();
+        settle(&mut cx);
+        let nodes = nodes(&mut cx, table);
+
+        assert_eq!(positions(&nodes), expected_positions());
     }
 }
