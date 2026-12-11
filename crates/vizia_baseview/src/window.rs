@@ -579,6 +579,7 @@ mod tests {
 
     #[test]
     fn context_signals_are_disposed_with_the_window_scope() {
+        let _registry = crate::ui_thread::registry_lock();
         let scope = Scope::new();
         let mut cx = build_context(scope, false);
         let locale = cx.context().environment().locale;
