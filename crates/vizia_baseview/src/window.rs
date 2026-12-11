@@ -38,7 +38,6 @@ pub(crate) struct ViziaWindow {
     _scope: WindowScope,
     // Last, so the thread stays registered while everything above is dropped.
     _ui_thread: UiThreadRegistration,
-
 }
 
 impl ViziaWindow {
@@ -63,7 +62,6 @@ impl ViziaWindow {
     ) -> Result<ViziaWindow, HandlerError> {
         let scope = scope_guard.0;
         let mut cx = build_context(scope, ignore_default_theme);
-
 
         // The runner owns the queue and drains it in `on_frame_update`.
         // proxies only hold a weak reference, so sending fails once the window is closed.
@@ -162,7 +160,6 @@ impl ViziaWindow {
             _scope: scope_guard,
             _ui_thread: ui_thread,
         })
-
     }
 
     /// Open a new child window.
@@ -193,11 +190,10 @@ impl ViziaWindow {
                 let ui_thread = UiThreadRegistration::acquire();
                 let scope_guard = WindowScope(Scope::new());
 
-                (ViziaWindow::new(
+                ViziaWindow::new(
                     ui_thread,
                     scope_guard,
                     ignore_default_theme,
-
                     win_desc,
                     frame_policy,
                     window,
@@ -247,18 +243,12 @@ impl ViziaWindow {
             move |window: WindowContext| -> Result<ViziaWindow, HandlerError> {
                 // Taken before anything else, so it's held across everything the window builds.
                 let ui_thread = UiThreadRegistration::acquire();
-                Runtime::init_on_ui_thread();
-                let mut cx = Context::new();
-
-                cx.ignore_default_theme = ignore_default_theme;
-                cx.add_built_in_styles();
-
-                let cx = BackendContext::new(cx);
+                let scope_guard = WindowScope(Scope::new());
 
                 ViziaWindow::new(
                     ui_thread,
-                    cx,
-
+                    scope_guard,
+                    ignore_default_theme,
                     win_desc,
                     frame_policy,
                     window,
@@ -297,11 +287,10 @@ impl ViziaWindow {
                 let ui_thread = UiThreadRegistration::acquire();
                 let scope_guard = WindowScope(Scope::new());
 
-                (ViziaWindow::new(
+                ViziaWindow::new(
                     ui_thread,
                     scope_guard,
                     ignore_default_theme,
-
                     win_desc,
                     frame_policy,
                     window,
@@ -435,7 +424,6 @@ impl Drop for CurrentContext<'_> {
             // This only runs when opening has already failed, so that error is the one to report.
             let _ = unsafe { context.make_not_current() };
         }
-
     }
 }
 
