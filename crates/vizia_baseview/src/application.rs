@@ -12,8 +12,11 @@ use crate::proxy::ProxyQueue;
 use vizia_core::backend::*;
 use vizia_core::prelude::*;
 
+/// An error from opening or running a window.
 #[derive(Debug)]
 pub enum ApplicationError {
+    /// baseview couldn't create, show or run the window, or the window's OpenGL or Skia setup
+    /// failed.
     Baseview(baseview::Error),
 }
 
@@ -164,6 +167,9 @@ where
     /// is rendered at the device DPI rather than bitmap-scaled by the OS. This is a no-op on
     /// other platforms.
     ///
+    /// Returns an error if the window can't be opened, including when its OpenGL context or
+    /// renderer can't be set up, or if its event loop fails.
+    ///
     /// * `app` - The Vizia application builder.
     pub fn run(self) -> Result<(), ApplicationError> {
         // SAFETY: `run` is the standalone entry point, so this process owns its DPI mode. This
@@ -177,9 +183,7 @@ where
             self.app,
             self.on_idle,
             self.ignore_default_theme,
-        );
-
-        Ok(())
+        )
     }
 
     /// Open a new child window.
@@ -190,9 +194,13 @@ where
     /// This never changes the process DPI mode: the host owns it, and embedded editors must not
     /// set it.
     ///
+    /// Returns an error if the window can't be opened, including when its OpenGL context or
+    /// renderer can't be set up. A plugin can then tell its host it has no editor instead of
+    /// taking the host down.
+    ///
     /// * `parent` - The parent window.
     /// * `app` - The Vizia application builder.
-    pub fn open_parented<P: HasWindowHandle>(self, parent: &P) -> Window {
+    pub fn open_parented<P: HasWindowHandle>(self, parent: &P) -> Result<Window, ApplicationError> {
         ViziaWindow::open_parented(
             parent,
             self.window_description,
@@ -208,13 +216,18 @@ where
     ///
     /// Use [`Window::show`].
     ///
+    /// Returns an error if the window can't be created, including when its OpenGL context or
+    /// renderer can't be set up. On Windows a [`WindowParentingPolicy::Deferred`] window isn't
+    /// created until [`Window::set_parent`] or [`Window::show`], so those return the error there
+    /// instead, as a [`baseview::Error`]. `?` turns that into an [`ApplicationError`].
+    ///
     /// * `parenting` - Parenting policy. Attached, deferred attach or detached.
     /// * `host` - Callbacks into the system hosting the window.
     pub fn create_window(
         self,
         parenting: WindowParentingPolicy,
         host: Option<baseview::host::Host>,
-    ) -> Result<Window, baseview::Error> {
+    ) -> Result<Window, ApplicationError> {
         ViziaWindow::create(
             parenting,
             host,
@@ -672,7 +685,8 @@ impl ApplicationRunner {
         let width = new_size.physical.width.max(1) as i32;
         let height = new_size.physical.height.max(1) as i32;
 
-        self.surface = create_surface((width, height), fb_info, &mut self.gr_context);
+        self.surface = create_surface((width, height), fb_info, &mut self.gr_context)
+            .expect("Could not create skia surface");
 
         self.dirty_surface = self.surface.new_surface_with_dimensions((width, height)).unwrap();
 
