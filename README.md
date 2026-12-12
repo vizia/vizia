@@ -69,7 +69,7 @@
 - ### __Animations__
   Bring your applications to life with animations.
 - ### __Built-in views and themes__
-  Utilize over 25 ready-made views as well as two built-in themes (light and dark) to get you started. Includes 4250+ SVG icons, provided by [Tabler Icons](https://tabler-icons.io).
+  Utilize over 50 ready-made views as well as two built-in themes (light and dark) to get you started. Includes 4250+ SVG icons, provided by [Tabler Icons](https://tabler-icons.io).
 - ### __Accessibility__
   Make your applications accessible to assistive technologies such as screen readers, powered by [accesskit](https://github.com/accesskit/accesskit).
 - ### __Localization__
@@ -104,7 +104,7 @@ use vizia::prelude::*;
 
 // Define some model data
 pub struct AppData {
-  count: Signal<i32>,
+    count: Signal<i32>,
 }
 
 // Define events to mutate the data
@@ -116,14 +116,12 @@ pub enum AppEvent {
 impl Model for AppData {
     fn event(&mut self, _: &mut EventContext, event: &mut Event) {
         event.map(|app_event, _| match app_event {
-            AppEvent::Increment => {
-        self.count.update(|count| *count += 1);
-            }
+            AppEvent::Increment => self.count.update(|count| *count += 1),
         });
     }
 }
 
-fn main() {
+fn main() -> Result<(), ApplicationError> {
     // Create an application
     Application::new(|cx| {
         Window::new(cx, |cx| {
@@ -139,15 +137,16 @@ fn main() {
                     .on_press(|cx| cx.emit(AppEvent::Increment));
 
                 // Declare a label which is bound to part of the model, updating when it changes
-                Label::new(cx, count).width(Pixels(50.0));
+                Label::new(cx, count).width(Pixels(50.0)).live(Live::Polite);
             })
+            .height(Stretch(1.0))
             .alignment(Alignment::Center)  // Apply style and layout modifiers
-            .horizontal_gap(Pixels(50.0));
+            .gap(Pixels(50.0));
         })
         .title("Counter") // Configure window properties
         .inner_size((400, 100));
     })
-    .run();
+    .run()
 }
 ```
 <div align="center"><img src="https://raw.githubusercontent.com/vizia/vizia/main/assets/images/counter.png" width="400px" height="130px"/></div>
@@ -167,7 +166,7 @@ To run an example:
 cargo run --release --example name_of_example
 ```
 
-TThere are also example applications which are packages with their own Cargo.toml files. To run, for example, the widget gallery, use the following command:
+There are also example applications which are packages with their own Cargo.toml files. To run, for example, the widget gallery, use the following command:
 
 ```bash
 cargo run -p widget_gallery
