@@ -35,6 +35,13 @@ pub trait LayoutModifiers: internal::Modifiable {
         SystemFlags::RELAYOUT
     );
 
+    /// Alias for [`Self::layout_type`], corresponding to CSS `flex-direction`.
+    ///
+    /// This uses Vizia layout types, not the complete CSS flexbox model.
+    fn flex_direction<U: Into<LayoutType>>(self, value: impl Res<U>) -> Self {
+        self.layout_type(value)
+    }
+
     modifier!(
         /// Sets the position type of the view.
         ///
@@ -265,6 +272,11 @@ pub trait LayoutModifiers: internal::Modifiable {
         SystemFlags::RELAYOUT
     );
 
+    /// Alias for [`Self::wrap`], corresponding to CSS `flex-wrap`.
+    fn flex_wrap<U: Into<LayoutWrap>>(self, value: impl Res<U>) -> Self {
+        self.wrap(value)
+    }
+
     /// Sets the space between the vew and its children.
     ///
     /// The child_space works by overriding the `Auto` space properties of its children.
@@ -299,6 +311,16 @@ pub trait LayoutModifiers: internal::Modifiable {
         Units,
         SystemFlags::RELAYOUT
     );
+
+    /// Alias for [`Self::vertical_gap`], corresponding to CSS `row-gap`.
+    fn row_gap<U: Into<Units>>(self, value: impl Res<U>) -> Self {
+        self.vertical_gap(value)
+    }
+
+    /// Alias for [`Self::horizontal_gap`], corresponding to CSS `column-gap`.
+    fn column_gap<U: Into<Units>>(self, value: impl Res<U>) -> Self {
+        self.horizontal_gap(value)
+    }
 
     /// Sets the space between the views children in both the horizontal and vertical directions.
     fn gap<U: Into<Units>>(mut self, value: impl Res<U>) -> Self {
@@ -454,6 +476,16 @@ pub trait LayoutModifiers: internal::Modifiable {
         Vec<Units>,
         SystemFlags::RELAYOUT
     );
+
+    /// Alias for [`Self::grid_columns`], corresponding to CSS `grid-template-columns`.
+    fn grid_template_columns<U: Into<Vec<Units>>>(self, value: impl Res<U>) -> Self {
+        self.grid_columns(value)
+    }
+
+    /// Alias for [`Self::grid_rows`], corresponding to CSS `grid-template-rows`.
+    fn grid_template_rows<U: Into<Vec<Units>>>(self, value: impl Res<U>) -> Self {
+        self.grid_rows(value)
+    }
 
     fn column_start(mut self, value: impl Res<usize>) -> Self {
         let entity = self.entity();

@@ -94,6 +94,16 @@ pub trait TextModifiers: internal::Modifiable {
         SystemFlags::REFLOW
     );
 
+    /// Alias for [`Self::font_slant`], corresponding to CSS `font-style`.
+    fn font_style<U: Into<FontSlant>>(self, value: impl Res<U>) -> Self {
+        self.font_slant(value)
+    }
+
+    /// Alias for [`Self::font_width`], corresponding to CSS `font-stretch`.
+    fn font_stretch<U: Into<FontWidth>>(self, value: impl Res<U>) -> Self {
+        self.font_width(value)
+    }
+
     modifier!(
         /// Sets the font variation settings that should be used by the view.
         font_variation_settings,
