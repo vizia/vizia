@@ -142,6 +142,9 @@ pub struct WindowState {
     pub is_modal: bool,
     pub should_close: bool,
     pub content: Option<Arc<dyn Fn(&mut Context)>>,
+    /// Reactive scope owning the signals created by the window's content. It is disposed when the
+    /// window entity is removed.
+    pub scope: Option<vizia_reactive::Scope>,
 }
 
 /// The main storage and control object for a Vizia application.
@@ -721,8 +724,10 @@ impl Context {
 
             self.cache.invalidate_draw_bounds(&self.tree, *entity);
 
-            if self.windows.contains_key(entity) {
-                self.windows.remove(entity);
+            if let Some(window_state) = self.windows.remove(entity) {
+                if let Some(scope) = window_state.scope {
+                    scope.dispose();
+                }
                 self.file_drag_hover.remove(entity);
                 #[cfg(feature = "clipboard")]
                 self.clipboards.remove(entity);
@@ -829,9 +834,7 @@ impl Context {
         }
 
         let status = self.resource_manager.resource_status(&path);
-        let signal = Signal::new(status);
-        self.resource_manager.loading_status.insert(path, signal);
-        signal
+        self.resource_manager.status_signal(path, status)
     }
 
     /// Returns the current loading status for the provided resource path.
@@ -1785,5 +1788,18 @@ mod tests {
         cx.remove(window);
         assert!(!is_cursor_icon_locked(&mut cx));
         assert!(flush_cursor_updates(&mut cx).is_empty(), "a removed window gets no cursor update");
+    }
+
+    #[test]
+    fn removed_windows_dispose_their_scope() {
+        let mut cx = context();
+        let window = Element::new(&mut cx).entity();
+        cx.tree.set_window(window, true);
+        let scope = vizia_reactive::Scope::new();
+        let signal = scope.create_signal(1);
+        cx.windows.insert(window, WindowState { scope: Some(scope), ..Default::default() });
+        assert_eq!(signal.try_get_untracked(), Some(1));
+        cx.remove(window);
+        assert_eq!(signal.try_get_untracked(), None);
     }
 }

@@ -1348,6 +1348,41 @@ mod tests {
         assert_eq!(focus_index_on_focus_in(&selection, 5, true), Some(0));
     }
 
+    /// Scrolling rebuilds the item bindings; the memos of replaced items must be disposed.
+    #[test]
+    fn scrolling_disposes_the_memos_of_replaced_items() {
+        use crate::context::WindowState;
+        use crate::systems::binding_system;
+        use vizia_reactive::SignalUpdate;
+
+        let mut cx = Context::default();
+        cx.windows.insert(Entity::root(), WindowState::default());
+        let created = Signal::new(Vec::<Memo<u32>>::new());
+
+        let list = Signal::new((0..10u32).collect::<Vec<_>>());
+        let entity = VirtualList::new(&mut cx, list, 24.0, move |cx, _, item| {
+            created.update(|created| created.push(item));
+            Label::new(cx, item)
+        })
+        .entity();
+        let visible_range = cx
+            .views
+            .get(&entity)
+            .and_then(|view| view.downcast_ref::<VirtualList>())
+            .unwrap()
+            .visible_range;
+
+        let live = || {
+            created.get_untracked().iter().filter(|memo| memo.try_get_untracked().is_some()).count()
+        };
+        for range in [0..3, 1..4, 2..5, 3..6, 0..3] {
+            visible_range.set(range);
+            binding_system(&mut cx);
+            assert_eq!(live(), 3);
+        }
+        assert!(created.get_untracked().len() > 3);
+    }
+
     /// Sends `events` to a fresh list of `num_items` items and returns the indices passed to
     /// `on_focus` and `on_select`, in order.
     fn focus_and_select_callbacks(

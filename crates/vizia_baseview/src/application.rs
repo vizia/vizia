@@ -931,6 +931,7 @@ mod tests {
 
     #[test]
     fn window_focus_changes_reach_the_root_in_order() {
+        let _registry = crate::ui_thread::registry_lock();
         let mut cx = BackendContext::new(Context::default());
         let child = Element::new(cx.context()).entity();
         let received = Rc::new(RefCell::new(Vec::new()));
@@ -966,6 +967,7 @@ mod tests {
         use FileDragPhase::{Drop as Dropped, Enter, Leave, Move};
         use std::path::PathBuf;
 
+        let _registry = crate::ui_thread::registry_lock();
         let root = Entity::root();
         let mut cx = BackendContext::new(Context::default());
         cx.context().windows.insert(root, WindowState::default());

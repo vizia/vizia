@@ -9,7 +9,7 @@ pub use image_id::ImageId;
 #[cfg(feature = "url-loader")]
 pub use url_resource_loader::UrlResourceLoader;
 use vizia_id::IdManager;
-use vizia_reactive::{Signal, SignalGet, SignalUpdate};
+use vizia_reactive::{Scope, Signal, SignalGet, SignalUpdate};
 
 use crate::context::ResourceContext;
 use crate::entity::Entity;
@@ -387,6 +387,9 @@ pub struct ResourceManager {
     /// Reactive status tracking per resource path.
     /// Signals allow automatic updates to Memos when status changes.
     pub(crate) loading_status: HashMap<String, Signal<LoadingStatus>>,
+    /// Owns the status signals. They are cached here across view rebuilds, so they must not be
+    /// created in the scope of whichever binding, list item or window first requested them.
+    status_scope: Scope,
 }
 
 impl ResourceManager {
@@ -425,6 +428,7 @@ impl ResourceManager {
             resource_loaders,
             pending_requests: Vec::new(),
             loading_status: HashMap::new(),
+            status_scope: Scope::current().create_child(),
         }
     }
 
@@ -667,11 +671,20 @@ impl ResourceManager {
         std::mem::take(&mut self.pending_requests)
     }
 
+    /// Returns the cached status signal for `path`, creating it with `initial` if it doesn't exist.
+    pub(crate) fn status_signal(
+        &mut self,
+        path: String,
+        initial: LoadingStatus,
+    ) -> Signal<LoadingStatus> {
+        let status_scope = self.status_scope;
+        *self.loading_status.entry(path).or_insert_with(|| status_scope.create_signal(initial))
+    }
+
     /// Update the loading status of a resource path.
     pub(crate) fn set_resource_status(&mut self, path: impl Into<String>, status: LoadingStatus) {
-        let path = path.into();
         // Get or create the signal for this path
-        let signal = self.loading_status.entry(path).or_insert_with(|| Signal::new(status));
+        let signal = self.status_signal(path.into(), status);
         // Update the signal - this will notify any observers (Memos, Bindings)
         signal.set_if_changed(status);
     }

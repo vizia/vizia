@@ -25,6 +25,7 @@ use crate::sync_waker::{SyncWakerGuard, register_window, wake};
 use crate::ui_thread::UiThreadRegistration;
 use vizia_core::backend::*;
 use vizia_core::prelude::*;
+use vizia_reactive::Scope;
 
 /// Handles a vizia_baseview application
 pub(crate) struct ViziaWindow {
@@ -33,6 +34,8 @@ pub(crate) struct ViziaWindow {
     on_idle: Option<Box<dyn Fn(&mut Context) + Send>>,
     // Droping this deregister the waker on drop.
     _sync_waker: Option<SyncWakerGuard>,
+    /// Disposes the window's reactive scope before the UI thread is deregistered.
+    _scope: WindowScope,
     // Last, so the thread stays registered while everything above is dropped.
     _ui_thread: UiThreadRegistration,
 }
@@ -47,7 +50,9 @@ impl ViziaWindow {
     fn new(
         // First, so it's dropped last when this returns early.
         ui_thread: UiThreadRegistration,
-        mut cx: BackendContext,
+        scope_guard: WindowScope,
+        ignore_default_theme: bool,
+
         win_desc: WindowDescription,
         frame_policy: FramePolicy,
         window: WindowContext,
@@ -55,6 +60,9 @@ impl ViziaWindow {
         on_idle: Option<Box<dyn Fn(&mut Context) + Send>>,
         is_parented: bool,
     ) -> Result<ViziaWindow, HandlerError> {
+        let scope = scope_guard.0;
+        let mut cx = build_context(scope, ignore_default_theme);
+
         // The runner owns the queue and drains it in `on_frame_update`.
         // proxies only hold a weak reference, so sending fails once the window is closed.
         let proxy_queue = ProxyQueue::default();
@@ -128,7 +136,7 @@ impl ViziaWindow {
 
         cx.context().add_built_in_styles();
         if let Some(builder) = builder {
-            (builder)(cx.context());
+            scope.enter(|| (builder)(cx.context()));
         }
 
         let application = ApplicationRunner::new(
@@ -149,6 +157,7 @@ impl ViziaWindow {
             application: RefCell::new(application),
             on_idle,
             _sync_waker: guard,
+            _scope: scope_guard,
             _ui_thread: ui_thread,
         })
     }
@@ -179,16 +188,12 @@ impl ViziaWindow {
             move |window: WindowContext| -> Result<ViziaWindow, HandlerError> {
                 // Taken before anything else, so it's held across everything the window builds.
                 let ui_thread = UiThreadRegistration::acquire();
-                let mut cx = Context::new();
-
-                cx.ignore_default_theme = ignore_default_theme;
-                cx.add_built_in_styles();
-
-                let cx = BackendContext::new(cx);
+                let scope_guard = WindowScope(Scope::new());
 
                 ViziaWindow::new(
                     ui_thread,
-                    cx,
+                    scope_guard,
+                    ignore_default_theme,
                     win_desc,
                     frame_policy,
                     window,
@@ -238,16 +243,12 @@ impl ViziaWindow {
             move |window: WindowContext| -> Result<ViziaWindow, HandlerError> {
                 // Taken before anything else, so it's held across everything the window builds.
                 let ui_thread = UiThreadRegistration::acquire();
-                let mut cx = Context::new();
-
-                cx.ignore_default_theme = ignore_default_theme;
-                cx.add_built_in_styles();
-
-                let cx = BackendContext::new(cx);
+                let scope_guard = WindowScope(Scope::new());
 
                 ViziaWindow::new(
                     ui_thread,
-                    cx,
+                    scope_guard,
+                    ignore_default_theme,
                     win_desc,
                     frame_policy,
                     window,
@@ -284,16 +285,12 @@ impl ViziaWindow {
             move |window: WindowContext| -> Result<ViziaWindow, HandlerError> {
                 // Taken before anything else, so it's held across everything the window builds.
                 let ui_thread = UiThreadRegistration::acquire();
-                let mut cx = Context::new();
-
-                cx.ignore_default_theme = ignore_default_theme;
-                cx.add_built_in_styles();
-
-                let cx = BackendContext::new(cx);
+                let scope_guard = WindowScope(Scope::new());
 
                 ViziaWindow::new(
                     ui_thread,
-                    cx,
+                    scope_guard,
+                    ignore_default_theme,
                     win_desc,
                     frame_policy,
                     window,
@@ -376,6 +373,25 @@ impl WindowHandler for ViziaWindow {
         application.request_redraw();
 
         status
+    }
+}
+
+/// Creates the context inside `scope`, so the signals created by `Context::new` (such as the
+/// environment's) are disposed with it.
+fn build_context(scope: Scope, ignore_default_theme: bool) -> BackendContext {
+    scope.enter(|| {
+        let mut cx = Context::new();
+        cx.ignore_default_theme = ignore_default_theme;
+        cx.add_built_in_styles();
+        BackendContext::new(cx)
+    })
+}
+
+struct WindowScope(Scope);
+
+impl Drop for WindowScope {
+    fn drop(&mut self) {
+        self.0.dispose();
     }
 }
 
@@ -559,6 +575,18 @@ mod tests {
 
     fn logical(width: f64, height: f64) -> Option<Size> {
         Some(Size::Logical(LogicalSize::new(width, height)))
+    }
+
+    #[test]
+    fn context_signals_are_disposed_with_the_window_scope() {
+        let _registry = crate::ui_thread::registry_lock();
+        let scope = Scope::new();
+        let mut cx = build_context(scope, false);
+        let locale = cx.context().environment().locale;
+        assert!(locale.try_get_untracked().is_some());
+
+        scope.dispose();
+        assert!(locale.try_get_untracked().is_none());
     }
 
     #[test]

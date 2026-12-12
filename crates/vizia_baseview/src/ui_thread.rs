@@ -45,14 +45,21 @@ impl Drop for UiThreadRegistration {
 }
 
 #[cfg(test)]
+static REGISTRY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The UI thread registry is global to the process, and an unregistered thread is rejected while
+/// another thread is registered. Tests that touch the reactive runtime, or that register
+/// threads, hold this so they don't see each other's registrations.
+#[cfg(test)]
+pub(crate) fn registry_lock() -> std::sync::MutexGuard<'static, ()> {
+    REGISTRY.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
     use std::sync::mpsc;
     use std::thread;
-
-    // The UI thread registry is global to the process, so these run one at a time.
-    static REGISTRY: Mutex<()> = Mutex::new(());
 
     /// Registers another thread until the returned sender is dropped.
     ///
@@ -72,7 +79,7 @@ mod tests {
 
     #[test]
     fn closing_one_of_two_windows_keeps_the_thread_registered() {
-        let _registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+        let _registry = registry_lock();
         let (stop, other) = register_another_thread();
 
         let first = UiThreadRegistration::acquire();
@@ -88,7 +95,7 @@ mod tests {
 
     #[test]
     fn closing_the_last_window_unregisters_the_thread() {
-        let _registry = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+        let _registry = registry_lock();
         let (stop, other) = register_another_thread();
 
         let first = UiThreadRegistration::acquire();
