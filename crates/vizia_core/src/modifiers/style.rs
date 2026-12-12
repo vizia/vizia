@@ -258,6 +258,18 @@ pub trait StyleModifiers: internal::Modifiable {
         SystemFlags::REDRAW
     );
 
+    modifier!(
+        /// Sets how the view is blended with content behind it.
+        blend_mode,
+        BlendMode,
+        SystemFlags::REDRAW
+    );
+
+    /// Alias for [`Self::blend_mode`], corresponding to CSS `mix-blend-mode`.
+    fn mix_blend_mode<U: Into<BlendMode>>(self, value: impl Res<U>) -> Self {
+        self.blend_mode(value)
+    }
+
     /// Sets the z-index of the view.
     ///
     /// Views with a higher z-index will be rendered on top of those with a lower z-order.
@@ -403,6 +415,13 @@ pub trait StyleModifiers: internal::Modifiable {
         });
 
         self
+    }
+
+    /// Alias for [`Self::shadows`], corresponding to CSS `box-shadow`.
+    ///
+    /// This replaces the shadow list. Use [`Self::shadow`] to append one shadow.
+    fn box_shadow<U: Into<Vec<Shadow>>>(self, value: impl Res<U>) -> Self {
+        self.shadows(value)
     }
 
     /// Set the background gradient of the view.
@@ -694,6 +713,31 @@ pub trait StyleModifiers: internal::Modifiable {
         });
 
         self
+    }
+
+    /// Alias for [`Self::corner_radius`], corresponding to CSS `border-radius`.
+    fn border_radius<U: std::fmt::Debug + Into<CornerRadius>>(self, value: impl Res<U>) -> Self {
+        self.corner_radius(value)
+    }
+
+    /// Alias for [`Self::corner_top_left_radius`].
+    fn border_top_left_radius<U: Into<LengthOrPercentage>>(self, value: impl Res<U>) -> Self {
+        self.corner_top_left_radius(value)
+    }
+
+    /// Alias for [`Self::corner_top_right_radius`].
+    fn border_top_right_radius<U: Into<LengthOrPercentage>>(self, value: impl Res<U>) -> Self {
+        self.corner_top_right_radius(value)
+    }
+
+    /// Alias for [`Self::corner_bottom_left_radius`].
+    fn border_bottom_left_radius<U: Into<LengthOrPercentage>>(self, value: impl Res<U>) -> Self {
+        self.corner_bottom_left_radius(value)
+    }
+
+    /// Alias for [`Self::corner_bottom_right_radius`].
+    fn border_bottom_right_radius<U: Into<LengthOrPercentage>>(self, value: impl Res<U>) -> Self {
+        self.corner_bottom_right_radius(value)
     }
 
     // Outline Properties

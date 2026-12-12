@@ -73,7 +73,7 @@ use crate::prelude::*;
 use crate::storage::animatable_var_set::AnimatableVarSet;
 
 pub use vizia_style::{
-    Alignment, Angle, AspectRatio, BackgroundImage, BackgroundRepeat, BackgroundSize,
+    Alignment, Angle, AspectRatio, BackgroundImage, BackgroundRepeat, BackgroundSize, BlendMode,
     BorderStyleKeyword, ClipPath, Color, CssRule, CursorIcon, Direction, Display, Filter,
     FontFamily, FontSize, FontSizeKeyword, FontSlant, FontVariation, FontWeight, FontWeightKeyword,
     FontWidth, GenericFontFamily, Gradient, HorizontalPosition, HorizontalPositionKeyword,
@@ -86,9 +86,8 @@ pub use vizia_style::{
 
 use cssparser::Token as CssToken;
 use vizia_style::{
-    BlendMode, EasingFunction, KeyframeSelector, ParserOptions, Property, RelativeFontWeight,
-    Selectors, StyleSheet, TokenList, TokenOrValue, Variable, canonical_property_name,
-    parse_shadow_tokens,
+    EasingFunction, KeyframeSelector, ParserOptions, Property, RelativeFontWeight, Selectors,
+    StyleSheet, TokenList, TokenOrValue, Variable, canonical_property_name, parse_shadow_tokens,
 };
 
 mod rule;
