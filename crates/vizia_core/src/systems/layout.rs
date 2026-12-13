@@ -219,7 +219,10 @@ pub(crate) fn layout_system(cx: &mut Context) {
         cx.style.system_flags.set(SystemFlags::RELAYOUT, false);
     }
 
+    // Spans are skipped above, since text layout is what places them.
+    let hovered_bounds = cx.cache.bounds.get(cx.hovered).copied();
     text_layout_system(cx);
+    hover_geometry_affected |= cx.cache.bounds.get(cx.hovered).copied() != hovered_bounds;
     let transform_hover_changed = transform_system(cx);
     let clipping_hover_changed = clipping_system(cx);
 

@@ -498,9 +498,11 @@ fn add_block(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::context::WindowState;
     use crate::context::backend::BackendContext;
+    use crate::context::{EventProxy, WindowState};
+    use crate::events::{EventManager, ProxyEvent};
     use crate::systems::{animation_system, binding_system, style_system};
+    use std::sync::{Arc, Mutex};
     use vizia_style::Property;
 
     fn paragraph_font_sizes(cx: &mut Context, entity: Entity) -> Vec<f32> {
@@ -1621,6 +1623,66 @@ mod tests {
             (cx.mouse.cursor_x, cx.mouse.cursor_y) = text.center();
             crate::systems::hover_system(cx, Entity::root());
             assert_eq!(cx.hovered, span.get(), "below {height}px, the span is at {text:?}");
+        }
+    }
+
+    /// Keeps the events sent to it for the test to pass on.
+    struct ProxyLog(Arc<Mutex<Vec<ProxyEvent>>>);
+
+    impl EventProxy for ProxyLog {
+        fn send(&self, event: ProxyEvent) -> Result<(), ()> {
+            self.0.lock().unwrap().push(event);
+            Ok(())
+        }
+
+        fn make_clone(&self) -> Box<dyn EventProxy> {
+            Box::new(ProxyLog(self.0.clone()))
+        }
+    }
+
+    #[test]
+    fn hover_leaves_a_span_that_moves_away_from_a_still_cursor() {
+        for change in ["the label moves", "the label gains padding"] {
+            let mut cx = Context::default();
+            let space = Signal::new(Pixels(20.0));
+            let padding = Signal::new(Pixels(0.0));
+            let span = std::cell::Cell::new(Entity::null());
+            Element::new(&mut cx).height(space);
+            // The fixed size keeps the label's bounds the same when its padding changes.
+            let label = Label::rich(&mut cx, "lead", |cx| {
+                span.set(
+                    TextSpan::new(cx, "span", |_| {}).pointer_events(PointerEvents::Auto).entity(),
+                );
+            })
+            .size(Pixels(90.0))
+            .padding_top(padding)
+            .entity();
+            let mut backend = windowed(cx);
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            backend.set_event_proxy(Box::new(ProxyLog(sent.clone())));
+
+            layout_frame(&mut backend);
+            let cx = &mut backend.0;
+            (cx.mouse.cursor_x, cx.mouse.cursor_y) = cx.cache.get_bounds(span.get()).center();
+            crate::systems::hover_system(cx, Entity::root());
+            assert_eq!(cx.hovered, span.get());
+
+            // Laying the text out again in the same place asks for nothing.
+            sent.lock().unwrap().clear();
+            cx.style.needs_text_layout(label);
+            layout_frame(&mut backend);
+            assert_eq!(sent.lock().unwrap().len(), 0, "events sent before {change}");
+
+            match change {
+                "the label moves" => space.set(Pixels(60.0)),
+                _ => padding.set(Pixels(40.0)),
+            }
+            layout_frame(&mut backend);
+            for event in std::mem::take(&mut *sent.lock().unwrap()) {
+                backend.send_event(event.into_event());
+            }
+            EventManager::new().flush_events(&mut backend.0, |_| {});
+            assert_ne!(backend.0.hovered, span.get(), "{change}");
         }
     }
 
