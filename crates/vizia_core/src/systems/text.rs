@@ -188,6 +188,9 @@ pub fn layout_span(
     }
 
     if style.text_span.get(entity).copied().unwrap_or_default() {
+        // Hover skips a view when the cursor is outside its cached draw bounds. The label is
+        // redrawn after this, which updates its own cached draw bounds but not its spans'.
+        cache.draw_bounds.remove(entity);
         cache.bounds.insert(
             entity,
             BoundingBox::from_min_max(
@@ -464,6 +467,7 @@ fn add_block(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::context::WindowState;
     use crate::context::backend::BackendContext;
     use crate::systems::{animation_system, binding_system, style_system};
     use vizia_style::Property;
@@ -1533,6 +1537,66 @@ mod tests {
         text_system(&mut backend.0);
         for actual in paragraph_font_sizes(&mut backend.0, label) {
             assert_eq!(actual, 24.0, "the late label at the container's current font size");
+        }
+    }
+
+    /// Runs a frame up to layout.
+    fn layout_frame(backend: &mut BackendContext) {
+        binding_system(&mut backend.0);
+        backend.process_style_updates();
+        backend.process_visual_updates();
+    }
+
+    /// `cx` in a 400x200 window.
+    fn windowed(cx: Context) -> BackendContext {
+        let mut backend = BackendContext::new(cx);
+        backend.0.windows.insert(Entity::root(), WindowState::default());
+        backend.set_window_size(Entity::root(), 400.0, 200.0);
+        backend
+    }
+
+    /// Where the paragraph of `label` puts the text at `range`, in window coordinates.
+    fn text_bounds(cx: &Context, label: Entity, range: std::ops::Range<usize>) -> BoundingBox {
+        let paragraph = cx.text_context.text_paragraphs.get(label).expect("paragraph is built");
+        let rect =
+            paragraph.get_rects_for_range(range, RectHeightStyle::Tight, RectWidthStyle::Tight)[0]
+                .rect;
+        let label = cx.cache.get_bounds(label);
+        BoundingBox::from_min_max(
+            label.x + rect.left,
+            label.y + rect.top,
+            label.x + rect.right,
+            label.y + rect.bottom,
+        )
+    }
+
+    #[test]
+    fn a_span_is_hovered_where_its_text_is_after_its_label_moves() {
+        let mut cx = Context::default();
+        let space = Signal::new(Pixels(20.0));
+        let span = std::cell::Cell::new(Entity::null());
+        Element::new(&mut cx).height(space);
+        let label = Label::rich(&mut cx, "lead", |cx| {
+            span.set(
+                TextSpan::new(cx, "span", |_| {}).pointer_events(PointerEvents::Auto).entity(),
+            );
+        })
+        .entity();
+        let mut backend = windowed(cx);
+        let mut surface = skia_safe::surfaces::raster_n32_premul((400, 200)).unwrap();
+        let mut dirty = skia_safe::surfaces::raster_n32_premul((400, 200)).unwrap();
+
+        for height in [20.0, 100.0, 60.0] {
+            space.set(Pixels(height));
+            layout_frame(&mut backend);
+            assert!(backend.draw(Entity::root(), &mut surface, &mut dirty));
+
+            let cx = &mut backend.0;
+            let text = text_bounds(cx, label, 4..8);
+            assert_eq!(cx.cache.get_bounds(label).y, height);
+            (cx.mouse.cursor_x, cx.mouse.cursor_y) = text.center();
+            crate::systems::hover_system(cx, Entity::root());
+            assert_eq!(cx.hovered, span.get(), "below {height}px, the span is at {text:?}");
         }
     }
 
