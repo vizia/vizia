@@ -3,6 +3,7 @@ use crate::window::{
     CurrentContext, create_dirty_surface, create_surface, gl_context, user_scaled_size,
 };
 use crate::window_settings::{FramePolicy, WindowParentingPolicy, WindowScalePolicy};
+use baseview::dpi::LogicalSize;
 use baseview::{HandlerError, Window, WindowContext};
 use gl_rs as gl;
 use gl_rs::types::GLint;
@@ -372,7 +373,12 @@ impl ApplicationRunner {
 
         // Use the window's own size rather than working it out here, since
         // the platform may round or clamp the size.
-        self.handle_resized(self.window_context.size())
+        let new_size = self.window_context.size();
+        self.handle_resized(new_size)?;
+        if resize_finished(scaled_logical, new_size, cfg!(target_os = "linux")) {
+            self.size_before_request = None;
+        }
+        Ok(())
     }
 
     /// Handle all reactivity within a frame. The window instance is used to resize the window when
@@ -821,6 +827,21 @@ impl ApplicationRunner {
     }
 }
 
+/// Whether a resize to `requested` is over once `Window::resize` has returned and the window is
+/// `actual`, so it can't fail any more.
+///
+/// On macOS and Windows it always is, even if the platform rounded the size or kept the old one.
+/// On X11 (`is_async`) the window still has its old size, so the resize is only over if that's the
+/// size asked for, in pixels. baseview doesn't resize the window then, and no `resized` follows
+/// for it, though one still can for an earlier resize.
+fn resize_finished(
+    requested: LogicalSize<f64>,
+    actual: baseview::WindowSize,
+    is_async: bool,
+) -> bool {
+    !is_async || requested.to_physical::<u32>(actual.scale_factor) == actual.physical
+}
+
 /// Returns true if the provided event should cause an [`Application`] to
 /// exit.
 ///
@@ -1073,6 +1094,38 @@ mod tests {
                 (root, drag(Leave, at(18.0))),
             ]
         );
+    }
+
+    #[test]
+    fn a_resize_is_finished_unless_x11_still_has_to_apply_it() {
+        let window = |width, height, scale_factor| {
+            let physical = baseview::dpi::PhysicalSize::new(width, height);
+            baseview::WindowSize::from_physical(physical, scale_factor)
+        };
+        let desc = |width, height, user_scale| {
+            WindowDescription::new()
+                .with_inner_size(width, height)
+                .with_max_inner_size(800, 600)
+                .with_scale_factor(user_scale)
+        };
+        let parented = |desc: WindowDescription| user_scaled_size(&desc, true);
+        let standalone = |desc: WindowDescription| user_scaled_size(&desc, false);
+
+        for (requested, actual, on_x11) in [
+            // The same size, from a different inner size and user scale.
+            (parented(desc(400, 300, 2.0)), window(800, 600, 1.0), true),
+            (parented(desc(400, 300, 2.0)), window(1200, 900, 1.5), true),
+            // The same size after clamping, and after rounding 601.5x451.5 to whole pixels.
+            (standalone(desc(1000, 700, 1.0)), window(800, 600, 1.0), true),
+            (parented(desc(401, 301, 1.0)), window(602, 452, 1.5), true),
+            // Still the old size, in both directions or just one.
+            (parented(desc(400, 300, 1.0)), window(800, 600, 1.0), false),
+            (parented(desc(400, 600, 1.0)), window(800, 600, 1.0), false),
+            (parented(desc(800, 300, 1.0)), window(800, 600, 1.0), false),
+        ] {
+            assert_eq!(resize_finished(requested, actual, true), on_x11, "{requested:?}, X11");
+            assert!(resize_finished(requested, actual, false), "{requested:?}, not X11");
+        }
     }
 
     #[test]
