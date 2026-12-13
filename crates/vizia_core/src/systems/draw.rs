@@ -81,7 +81,7 @@ pub(crate) fn draw_system(
             union_dirty_rect(&mut dirty_rect, previous);
         }
 
-        if entity.visible(&cx.style) {
+        if !cx.style.is_hidden(entity) {
             let bounds = screen_bounds(&cx.style, &mut cx.cache, &cx.tree, entity);
             union_dirty_rect(&mut dirty_rect, bounds);
         }
@@ -282,8 +282,8 @@ fn draw_entity(
 ) {
     let current = cx.current;
 
-    // Skip views with display: none, and spans, which are painted by their label.
-    if !cx.style.has_own_box(current) {
+    // Skip views with display: none.
+    if cx.style.is_hidden(current) {
         return;
     }
 
@@ -325,7 +325,8 @@ fn draw_entity(
     };
 
     let filter = cx.filter();
-    let backdrop_filter = cx.backdrop_filter();
+    // What's behind a span is its own label, text included.
+    let backdrop_filter = cx.backdrop_filter().filter(|_| cx.style.has_own_box(current));
     let blend_mode = cx.style.blend_mode.get(current).copied().unwrap_or_default();
 
     // Backdrop layers must be created inside the entity clip. Creating the
@@ -412,7 +413,10 @@ fn draw_entity(
         }
         canvas.set_matrix(&(transform.into()));
 
-        if let Some(view) = cx.views.remove(&current) {
+        // A span is painted by its label, so only its outline is drawn here.
+        if cx.style.has_own_box(current)
+            && let Some(view) = cx.views.remove(&current)
+        {
             view.draw(cx, canvas);
             cx.views.insert(current, view);
         }
@@ -1223,6 +1227,94 @@ mod tests {
         let cx = &mut backend.0;
         let after = screen_bounds(&cx.style, &mut cx.cache, &cx.tree, clipper);
         assert!(after.contains_point(10.0, 130.0), "{after:?}");
+    }
+
+    #[test]
+    fn a_focused_span_shows_its_outline_and_paints_nothing_else() {
+        use crate::backend::BackendContext;
+
+        const CSS: &str = "text-span { background-color: #0000ff; }
+            text-span:focus-visible { outline-width: 2px; outline-color: #ff0000; }";
+        for display in [Display::None, Display::Flex] {
+            let mut cx = Context::default();
+            cx.windows.insert(Entity::root(), Default::default());
+            cx.add_stylesheet(CSS).unwrap();
+            let span = std::cell::Cell::new(Entity::null());
+            Element::new(&mut cx).height(Pixels(10.0));
+            Label::rich(&mut cx, "lead ", |cx| {
+                span.set(
+                    TextSpan::new(cx, "span", |_| {}).display(display).navigable(true).entity(),
+                );
+            });
+            let span = span.get();
+            let mut backend = BackendContext::new(cx);
+            backend.set_window_size(Entity::root(), 120.0, 60.0);
+            let mut surface = skia_safe::surfaces::raster_n32_premul((120, 60)).unwrap();
+            let mut dirty = skia_safe::surfaces::raster_n32_premul((120, 60)).unwrap();
+            let mut paint = |backend: &mut BackendContext| {
+                backend.process_style_updates();
+                backend.process_visual_updates();
+                assert!(backend.draw(Entity::root(), &mut surface, &mut dirty));
+                let pixels = surface.peek_pixels().unwrap();
+                (0..60 * 120).map(|i| pixels.get_color((i % 120, i / 120))).collect::<Vec<_>>()
+            };
+
+            let unfocused = paint(&mut backend);
+            backend.with_current(span, |cx| cx.focus_with_visibility(true));
+            let focused = paint(&mut backend);
+
+            // The label paints the span's background behind its text, so the text shows.
+            let bounds = backend.0.cache.get_bounds(span);
+            let row = bounds.center().1 as usize * 120;
+            let row = &unfocused[row + bounds.x.ceil() as usize..row + bounds.right() as usize];
+            assert!(
+                row.iter().any(|color| *color != skia_safe::Color::BLUE),
+                "{display:?}: the text is covered"
+            );
+
+            // The outline is the 2px ring around the span's bounds.
+            for (i, (before, after)) in unfocused.iter().zip(&focused).enumerate() {
+                let (x, y) = ((i % 120) as f32 + 0.5, (i / 120) as f32 + 0.5);
+                let inside = bounds.shrink(1.0).contains_point(x, y);
+                if inside || !bounds.expand(3.0).contains_point(x, y) {
+                    assert_eq!(before, after, "{display:?}, at {x},{y} of {bounds:?}");
+                }
+            }
+            let (x, y) = bounds.center_top();
+            let above = (y as usize - 1) * 120 + x as usize;
+            assert_eq!(focused[above], skia_safe::Color::RED, "{display:?}, {bounds:?}");
+
+            // Losing focus clears the outline again.
+            backend.with_current(Entity::root(), |cx| cx.focus_with_visibility(true));
+            assert_eq!(paint(&mut backend), unfocused, "{display:?}");
+        }
+    }
+
+    #[test]
+    fn a_backdrop_filter_on_a_span_leaves_its_label_alone() {
+        let paint = |css: &'static str| {
+            let mut cx = Context::default();
+            cx.windows.insert(Entity::root(), Default::default());
+            cx.add_stylesheet(css).unwrap();
+            Label::rich(&mut cx, "lead ", |cx| {
+                TextSpan::new(cx, "span", |_| {});
+            });
+            let mut backend = crate::backend::BackendContext::new(cx);
+            backend.set_window_size(Entity::root(), 120.0, 60.0);
+            let mut surface = skia_safe::surfaces::raster_n32_premul((120, 60)).unwrap();
+            let mut dirty = skia_safe::surfaces::raster_n32_premul((120, 60)).unwrap();
+            backend.process_style_updates();
+            backend.process_visual_updates();
+            assert!(backend.draw(Entity::root(), &mut surface, &mut dirty));
+            let pixels = surface.peek_pixels().unwrap();
+            (0..60 * 120).map(|i| pixels.get_color((i % 120, i / 120))).collect::<Vec<_>>()
+        };
+
+        let plain = paint("");
+        assert!(plain.iter().any(|color| *color != plain[plain.len() - 1]), "the text is painted");
+        let filtered = paint("text-span { backdrop-filter: blur(6px); }");
+        let changed = plain.iter().zip(&filtered).filter(|(a, b)| a != b).count();
+        assert_eq!(changed, 0, "pixels changed by the filter");
     }
 
     const RED: [u8; 4] = [255, 0, 0, 255];

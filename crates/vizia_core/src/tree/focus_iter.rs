@@ -1,6 +1,6 @@
 use crate::entity::Entity;
 use crate::prelude::Style;
-use crate::style::{Abilities, Display};
+use crate::style::Abilities;
 use vizia_id::GenerationalId;
 use vizia_storage::{
     DoubleEndedTreeTour, FocusTreeIterator, TourDirection, Tree, TreeExt, TreeTour,
@@ -23,8 +23,13 @@ pub(crate) fn is_navigatable(
         return false;
     }
 
-    // Skip non-displayed widgets
-    if style.display.get(node).copied().unwrap_or_default() == Display::None {
+    // Skip non-displayed widgets, and widgets inside one. Nothing above `lock_focus_to` is checked,
+    // because a dialog can be built before the styles that show its parents are applied.
+    let hidden_parent = node
+        .parent_iter(tree)
+        .take_while(|entity| *entity != lock_focus_to)
+        .any(|entity| style.is_hidden(entity));
+    if style.is_hidden(node) || hidden_parent {
         return false;
     }
 
@@ -55,10 +60,7 @@ pub(crate) fn focus_forward(
     FocusTreeIterator::new(
         tree,
         DoubleEndedTreeTour::new(Some(node), Some(Entity::root())),
-        |node| {
-            style.display.get(node).copied().unwrap_or_default() == Display::None
-            // false
-        },
+        |node| style.is_hidden(node),
     )
     .skip(1)
     .find(|node| is_navigatable(tree, style, *node, lock_focus_to))
@@ -81,7 +83,7 @@ pub(crate) fn focus_backward(
             // Check if any ancestors are not displayed.
             // TODO: Think of a better way to do thus.
             for ancestor in node.parent_iter(tree) {
-                if style.display.get(ancestor).copied().unwrap_or_default() == Display::None {
+                if style.is_hidden(ancestor) {
                     return true;
                 }
             }

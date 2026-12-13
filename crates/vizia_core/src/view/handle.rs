@@ -77,12 +77,7 @@ impl<V> Handle<'_, V> {
         if !self.cx.focused.is_descendant_of(&self.cx.tree, self.entity) {
             let new_focus = vizia_storage::TreeIterator::subtree(&self.cx.tree, self.entity)
                 .find(|node| {
-                    crate::tree::is_navigatable(
-                        &self.cx.tree,
-                        &self.cx.style,
-                        *node,
-                        Entity::root(),
-                    )
+                    crate::tree::is_navigatable(&self.cx.tree, &self.cx.style, *node, self.entity)
                 })
                 .unwrap_or_else(|| self.cx.focus_stack.pop().unwrap());
             self.cx.with_current(new_focus, |cx| cx.focus());

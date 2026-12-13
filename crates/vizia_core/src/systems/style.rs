@@ -1822,7 +1822,6 @@ pub(crate) fn style_system(cx: &mut Context) {
 /// focus falls back to [`Entity::root`] so keystrokes route to the
 /// window rather than to an invisible view.
 fn invalidate_focus_on_hidden(cx: &mut Context) {
-    use crate::style::Display;
     use crate::tree::focus_backward;
 
     let focused = cx.focused;
@@ -1832,7 +1831,7 @@ fn invalidate_focus_on_hidden(cx: &mut Context) {
 
     let hidden = std::iter::once(focused)
         .chain(focused.parent_iter(&cx.tree))
-        .any(|entity| cx.style.display.get(entity).copied().unwrap_or_default() == Display::None);
+        .any(|entity| cx.style.is_hidden(entity));
     let disabled = cx.style.disabled.get(focused).cloned().unwrap_or_default();
 
     if !hidden && !disabled {
