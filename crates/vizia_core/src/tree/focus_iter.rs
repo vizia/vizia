@@ -80,9 +80,9 @@ pub(crate) fn focus_backward(
             TreeTour::with_direction(Some(node), TourDirection::Leaving),
         ),
         |node| {
-            // Check if any ancestors are not displayed.
+            // Check if any ancestors are not displayed, up to `lock_focus_to` like `is_navigatable`.
             // TODO: Think of a better way to do thus.
-            for ancestor in node.parent_iter(tree) {
+            for ancestor in node.parent_iter(tree).take_while(|entity| *entity != lock_focus_to) {
                 if style.is_hidden(ancestor) {
                     return true;
                 }

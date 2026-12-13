@@ -1829,12 +1829,11 @@ fn invalidate_focus_on_hidden(cx: &mut Context) {
         return;
     }
 
-    let hidden = std::iter::once(focused)
-        .chain(focused.parent_iter(&cx.tree))
-        .any(|entity| cx.style.is_hidden(entity));
+    let is_hidden =
+        |entity: Entity| entity.parent_iter(&cx.tree).any(|entity| cx.style.is_hidden(entity));
     let disabled = cx.style.disabled.get(focused).cloned().unwrap_or_default();
 
-    if !hidden && !disabled {
+    if !is_hidden(focused) && !disabled {
         return;
     }
 
@@ -1842,8 +1841,10 @@ fn invalidate_focus_on_hidden(cx: &mut Context) {
     // for keyboard navigation: respect any active modal-focus lock from
     // `lock_focus_to_within`, otherwise scope to the entire tree.
     let lock_focus_to = cx.focus_stack.last().copied().unwrap_or(Entity::root());
-    let new_target =
-        focus_backward(&cx.tree, &cx.style, focused, lock_focus_to).unwrap_or(Entity::root());
+    // `focus_backward` doesn't check above `lock_focus_to`, which can be hidden as well.
+    let new_target = focus_backward(&cx.tree, &cx.style, focused, lock_focus_to)
+        .filter(|target| !is_hidden(*target))
+        .unwrap_or(Entity::root());
 
     cx.with_current(new_target, |cx| cx.focus());
 }

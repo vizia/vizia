@@ -2032,6 +2032,59 @@ mod tests {
     }
 
     #[test]
+    fn tab_moves_both_ways_inside_a_hidden_focus_lock() {
+        let mut cx = BackendContext::new(Context::new());
+        cx.0.windows.insert(Entity::root(), Default::default());
+        let items = std::cell::Cell::new([Entity::null(); 3]);
+        VStack::new(&mut cx.0, |cx| {
+            items.set([(); 3].map(|_| {
+                // A hidden view inside the lock is still skipped.
+                VStack::new(cx, |cx| {
+                    Element::new(cx).navigable(true);
+                })
+                .display(Display::None);
+                Element::new(cx).navigable(true).entity()
+            }));
+        })
+        .display(Display::None)
+        .lock_focus_to_within();
+
+        let [first, middle, last] = items.get();
+        for (modifiers, expected) in [(Modifiers::empty(), last), (Modifiers::SHIFT, first)] {
+            *cx.modifiers() = modifiers;
+            cx.with_current(middle, |cx| cx.focus());
+            dispatch(&mut cx, WindowEvent::KeyDown(Code::Tab, None));
+            assert_eq!(cx.focused(), expected, "{modifiers:?}");
+        }
+    }
+
+    #[test]
+    fn focus_goes_to_the_window_when_a_page_is_hidden_with_its_dialog() {
+        let mut cx = BackendContext::new(Context::new());
+        cx.0.windows.insert(Entity::root(), Default::default());
+        cx.0.add_stylesheet(".closed { display: none; }").unwrap();
+        let closed = Signal::new(false);
+        let items = std::cell::Cell::new([Entity::null(); 2]);
+        VStack::new(&mut cx.0, |cx| {
+            let button = Button::new(cx, |cx| Label::new(cx, "open")).entity();
+            cx.with_current(button, |cx| cx.focus());
+            VStack::new(cx, |cx| {
+                items.set([button, Element::new(cx).navigable(true).entity()]);
+            })
+            .lock_focus_to_within();
+        })
+        .toggle_class("closed", closed);
+        cx.process_style_updates();
+        let [button, item] = items.get();
+        assert_eq!(cx.focused(), item, "the dialog should have focus");
+
+        closed.set(true);
+        crate::systems::binding_system(&mut cx.0);
+        cx.process_style_updates();
+        assert_eq!(cx.focused(), Entity::root(), "the hidden button is {button:?}");
+    }
+
+    #[test]
     fn a_dialog_takes_focus_when_its_hidden_parent_is_shown_in_the_same_update() {
         let mut cx = BackendContext::new(Context::new());
         cx.0.windows.insert(Entity::root(), Default::default());
