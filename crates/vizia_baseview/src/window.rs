@@ -74,9 +74,7 @@ impl ViziaWindow {
             (frame_policy == FramePolicy::OnDemand).then(|| register_window(window.waker()));
         Runtime::set_sync_effect_waker(wake);
 
-        let context = window
-            .gl_context()
-            .ok_or_else(|| io::Error::other("Window was created without OpenGL support"))?;
+        let context = gl_context(&window)?;
 
         // Everything below that's dropped on an early return is dropped before this, while the
         // context is still current.
@@ -102,12 +100,10 @@ impl ViziaWindow {
         let initial_width = initial_size.physical.width.max(1) as i32;
         let initial_height = initial_size.physical.height.max(1) as i32;
 
-        let mut surface = create_surface((initial_width, initial_height), fb_info, &mut gr_context)
-            .ok_or_else(|| io::Error::other("Could not create skia surface"))?;
+        let mut surface =
+            create_surface((initial_width, initial_height), fb_info, &mut gr_context)?;
 
-        let dirty_surface = surface
-            .new_surface_with_dimensions((initial_width, initial_height))
-            .ok_or_else(|| io::Error::other("Could not create skia dirty surface"))?;
+        let dirty_surface = create_dirty_surface(&mut surface, (initial_width, initial_height))?;
 
         // baseview determines the scale factor from the platform. The
         // `WindowScalePolicy::ScaleFactor(scale)`
@@ -337,9 +333,9 @@ impl WindowHandler for ViziaWindow {
 
         // Compute needs redraw after the idle callback so
         // event queued during on idle now trigger the cb.
-        let needs_redraw = application.on_frame_update();
+        let needs_redraw = application.on_frame_update()?;
 
-        application.render();
+        application.render()?;
 
         // Schedule the next frame according to the configured frame policy.
         application.schedule_next_frame(needs_redraw);
@@ -350,7 +346,10 @@ impl WindowHandler for ViziaWindow {
     fn resized(&self, new_size: baseview::WindowSize) -> Result<(), HandlerError> {
         Runtime::init_on_ui_thread();
         if let Ok(mut application) = self.application.try_borrow_mut() {
-            application.handle_resized(new_size);
+            if let Err(error) = application.handle_resized(new_size) {
+                application.resize_failed();
+                return Err(error);
+            }
             application.request_redraw();
         }
 
@@ -395,22 +394,29 @@ impl Drop for WindowScope {
     }
 }
 
+pub(crate) fn gl_context(window: &WindowContext) -> Result<GlContext, HandlerError> {
+    let context = window
+        .gl_context()
+        .ok_or_else(|| io::Error::other("Window was created without OpenGL support"))?;
+    Ok(context)
+}
+
 /// Makes a GL context current until it's dropped or made not current.
 ///
-/// A window that fails to open would otherwise leave its context current on the thread that
-/// opened it, which is the host's thread for a parented window on macOS and Windows.
-struct CurrentContext<'a> {
+/// A window that fails to open, draw or resize would otherwise leave its context current on its
+/// thread, which is the host's thread for a parented window on macOS and Windows.
+pub(crate) struct CurrentContext<'a> {
     context: Option<&'a GlContext>,
 }
 
 impl<'a> CurrentContext<'a> {
-    fn make_current(context: &'a GlContext) -> Result<Self, HandlerError> {
+    pub(crate) fn make_current(context: &'a GlContext) -> Result<Self, HandlerError> {
         unsafe { context.make_current() }
             .map_err(|e| io::Error::other(format!("Failed to make GL context current: {e}")))?;
         Ok(Self { context: Some(context) })
     }
 
-    fn make_not_current(mut self) -> Result<(), HandlerError> {
+    pub(crate) fn make_not_current(mut self) -> Result<(), HandlerError> {
         let Some(context) = self.context.take() else { return Ok(()) };
         unsafe { context.make_not_current() }
             .map_err(|e| io::Error::other(format!("Failed to make GL context not current: {e}")))?;
@@ -421,7 +427,7 @@ impl<'a> CurrentContext<'a> {
 impl Drop for CurrentContext<'_> {
     fn drop(&mut self) {
         if let Some(context) = self.context.take() {
-            // This only runs when opening has already failed, so that error is the one to report.
+            // This only runs when something has already failed, so that error is the one to report.
             let _ = unsafe { context.make_not_current() };
         }
     }
@@ -540,7 +546,7 @@ pub fn create_surface(
     size: (i32, i32),
     fb_info: FramebufferInfo,
     gr_context: &mut skia_safe::gpu::DirectContext,
-) -> Option<Surface> {
+) -> Result<Surface, HandlerError> {
     let backend_render_target = backend_render_targets::make_gl(size, None, 8, fb_info);
 
     let surface_props = SurfaceProps::new_with_text_properties(
@@ -550,7 +556,7 @@ pub fn create_surface(
         0.0,
     );
 
-    gpu::surfaces::wrap_backend_render_target(
+    let surface = gpu::surfaces::wrap_backend_render_target(
         gr_context,
         &backend_render_target,
         SurfaceOrigin::BottomLeft,
@@ -559,6 +565,19 @@ pub fn create_surface(
         Some(surface_props).as_ref(),
         // None,
     )
+    .ok_or_else(|| io::Error::other("Could not create skia surface"))?;
+    Ok(surface)
+}
+
+/// Creates the surface the window's views are drawn to before it's copied to `surface`.
+pub fn create_dirty_surface(
+    surface: &mut Surface,
+    size: (i32, i32),
+) -> Result<Surface, HandlerError> {
+    let dirty_surface = surface
+        .new_surface_with_dimensions(size)
+        .ok_or_else(|| io::Error::other("Could not create skia dirty surface"))?;
+    Ok(dirty_surface)
 }
 
 #[cfg(test)]
@@ -658,6 +677,23 @@ mod tests {
             result.err().map(|error| error.to_string()).as_deref(),
             Some("Could not create interface")
         );
+    }
+
+    #[test]
+    fn a_dirty_surface_that_is_too_big_is_an_error() {
+        let mut surface = skia_safe::surfaces::raster_n32_premul((8, 8)).unwrap();
+        let mut create = |size| {
+            create_dirty_surface(&mut surface, size)
+                .map(|dirty| (dirty.width(), dirty.height()))
+                .map_err(|error| error.to_string())
+        };
+
+        assert_eq!(
+            create((i32::MAX, i32::MAX)),
+            Err("Could not create skia dirty surface".to_string())
+        );
+        // The window's surface can still be used after that.
+        assert_eq!(create((16, 12)), Ok((16, 12)));
     }
 
     #[test]
