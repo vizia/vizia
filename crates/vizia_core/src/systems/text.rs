@@ -141,7 +141,7 @@ pub(crate) fn text_layout_system(cx: &mut Context) {
             }
 
             let origin = text_origin(&cx.style, entity, bounds, paragraph);
-            layout_span(&cx.style, &mut cx.cache, &cx.tree, entity, paragraph, origin);
+            layout_span(&mut cx.style, &mut cx.cache, &cx.tree, entity, paragraph, origin);
 
             redraw_entities.push(entity);
         }
@@ -184,7 +184,7 @@ pub(crate) fn text_origin(
 }
 
 pub fn layout_span(
-    style: &Style,
+    style: &mut Style,
     cache: &mut CachedData,
     tree: &Tree<Entity>,
     entity: Entity,
@@ -222,15 +222,18 @@ pub fn layout_span(
         // Hover skips a view when the cursor is outside its cached draw bounds. The label is
         // redrawn after this, which updates its own cached draw bounds but not its spans'.
         cache.draw_bounds.remove(entity);
-        cache.bounds.insert(
-            entity,
-            BoundingBox::from_min_max(
-                origin.0 + bounds.x,
-                origin.1 + bounds.y,
-                origin.0 + bounds.right(),
-                origin.1 + bounds.bottom(),
-            ),
+        let new_bounds = BoundingBox::from_min_max(
+            origin.0 + bounds.x,
+            origin.1 + bounds.y,
+            origin.0 + bounds.right(),
+            origin.1 + bounds.bottom(),
         );
+        // Layout marks the views it moves for these, but it skips spans.
+        if cache.bounds.get(entity) != Some(&new_bounds) {
+            style.needs_retransform(entity);
+            style.needs_reclip(entity);
+        }
+        cache.bounds.insert(entity, new_bounds);
     }
 
     bounds
@@ -1684,6 +1687,75 @@ mod tests {
             EventManager::new().flush_events(&mut backend.0, |_| {});
             assert_ne!(backend.0.hovered, span.get(), "{change}");
         }
+    }
+
+    #[test]
+    fn a_span_with_its_own_clip_is_clipped_where_its_text_is() {
+        let mut cx = Context::default();
+        let space = Signal::new(Pixels(20.0));
+        let span = std::cell::Cell::new(Entity::null());
+        Element::new(&mut cx).height(space);
+        Label::rich(&mut cx, "lead", |cx| {
+            span.set(TextSpan::new(cx, "span", |_| {}).overflow(Overflow::Hidden).entity());
+        });
+        let mut backend = windowed(cx);
+
+        for height in [20.0, 100.0, 60.0] {
+            space.set(Pixels(height));
+            layout_frame(&mut backend);
+
+            let cache = &backend.0.cache;
+            let clip = cache.clip_path.get(span.get()).cloned().flatten().expect("the span clips");
+            let bounds = cache.get_bounds(span.get());
+            assert_eq!(*clip.bounds(), skia_safe::Rect::from(bounds), "below {height}px");
+        }
+    }
+
+    #[test]
+    fn a_span_with_its_own_transform_is_transformed_around_its_text() {
+        let mut wrong = Vec::new();
+        // How far each moves the middle of the span down, in heights of the span.
+        for (transform, down) in
+            [("scale: 2", 0.0), ("rotate: 45deg", 0.0), ("translate: 0px 100%", 1.0)]
+        {
+            let mut cx = Context::default();
+            cx.add_stylesheet(crate::util::CSS::from_string(&format!(
+                "text-span {{ overflow: hidden; {transform}; }}"
+            )))
+            .unwrap();
+            let space = Signal::new(Pixels(40.0));
+            let size = Signal::new(16.0f32);
+            let span = std::cell::Cell::new(Entity::null());
+            Element::new(&mut cx).height(space);
+            Label::rich(&mut cx, "lead", |cx| {
+                span.set(TextSpan::new(cx, "span", |_| {}).entity());
+            })
+            .font_size(size);
+            let mut backend = windowed(cx);
+
+            for frame in ["first frame", "label moves", "text grows"] {
+                match frame {
+                    "label moves" => space.set(Pixels(100.0)),
+                    "text grows" => size.set(24.0),
+                    _ => {}
+                }
+                layout_frame(&mut backend);
+
+                let cx = &backend.0;
+                let span = span.get();
+                let bounds = cx.cache.get_bounds(span);
+                let (x, y) = bounds.center();
+                let middle = cx.cache.absolute_transform(&cx.tree, span).map_point((x, y));
+                let clip = cx.cache.clip_path.get(span).cloned().flatten().expect("the span clips");
+                for (name, at) in [("transform", middle), ("clip", clip.bounds().center())] {
+                    let off = (at.x - x).hypot(at.y - y - down * bounds.h);
+                    if off > 0.01 {
+                        wrong.push(format!("{transform}, {frame}: the {name} is off by {off}"));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]
