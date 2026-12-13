@@ -75,6 +75,14 @@ pub(crate) fn layout_system(cx: &mut Context) {
     text_system(cx);
 
     if !cx.style.relayout.is_empty() {
+        // Padding can move a view's text without changing the view's own bounds, and only a change
+        // of bounds marks the text for layout below.
+        for entity in &cx.style.relayout {
+            if cx.style.text.contains(*entity) {
+                cx.style.text_layout.insert(*entity);
+            }
+        }
+
         // Determine the minimal set of subtree roots to lay out. Marking the root dirty triggers a full relayout.
         // Otherwise, relayout only the minimal set of dirty subtrees.
         let relayout_roots: Vec<Entity> = if cx.style.relayout.contains(&Entity::root()) {

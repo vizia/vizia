@@ -140,7 +140,8 @@ pub(crate) fn text_layout_system(cx: &mut Context) {
                 }
             }
 
-            layout_span(&cx.style, &mut cx.cache, &cx.tree, entity, paragraph, bounds);
+            let origin = text_origin(&cx.style, entity, bounds, paragraph);
+            layout_span(&cx.style, &mut cx.cache, &cx.tree, entity, paragraph, origin);
 
             redraw_entities.push(entity);
         }
@@ -151,13 +152,44 @@ pub(crate) fn text_layout_system(cx: &mut Context) {
     cx.style.text_layout.clear();
 }
 
+/// Where the paragraph of `entity` is painted, given the entity's `bounds`.
+pub(crate) fn text_origin(
+    style: &Style,
+    entity: Entity,
+    bounds: BoundingBox,
+    paragraph: &Paragraph,
+) -> (f32, f32) {
+    let to_physical = |padding: Option<&Units>| match padding {
+        Some(Units::Pixels(val)) => style.logical_to_physical(*val),
+        _ => 0.0,
+    };
+    let padding_top = to_physical(style.padding_top.get(entity));
+    let padding_bottom = to_physical(style.padding_bottom.get(entity));
+    // The horizontal paddings swap sides in right-to-left text.
+    let padding_left = if resolved_text_direction(style, entity) == Direction::RightToLeft {
+        to_physical(style.padding_right.get(entity))
+    } else {
+        to_physical(style.padding_left.get(entity))
+    };
+
+    // The paragraph's lines are already aligned horizontally.
+    let align = match style.alignment.get(entity).copied().unwrap_or_default() {
+        Alignment::TopLeft | Alignment::TopCenter | Alignment::TopRight => 0.0,
+        Alignment::Left | Alignment::Center | Alignment::Right => 0.5,
+        Alignment::BottomLeft | Alignment::BottomCenter | Alignment::BottomRight => 1.0,
+    };
+    let top = align * (bounds.height() - padding_top - padding_bottom - paragraph.height());
+
+    ((bounds.x + padding_left).round(), (bounds.y + padding_top + top).round())
+}
+
 pub fn layout_span(
     style: &Style,
     cache: &mut CachedData,
     tree: &Tree<Entity>,
     entity: Entity,
     paragraph: &Paragraph,
-    paragraph_bounds: BoundingBox,
+    origin: (f32, f32),
 ) -> BoundingBox {
     let mut bounds = BoundingBox::default();
     if style.text_span.get(entity).copied().unwrap_or_default()
@@ -180,10 +212,9 @@ pub fn layout_span(
     let iter = LayoutChildIterator::new(tree, entity);
     for child in iter {
         if bounds.width() == 0.0 && bounds.height() == 0.0 {
-            bounds = layout_span(style, cache, tree, child, paragraph, paragraph_bounds);
+            bounds = layout_span(style, cache, tree, child, paragraph, origin);
         } else {
-            bounds =
-                bounds.union(&layout_span(style, cache, tree, child, paragraph, paragraph_bounds));
+            bounds = bounds.union(&layout_span(style, cache, tree, child, paragraph, origin));
         }
     }
 
@@ -194,10 +225,10 @@ pub fn layout_span(
         cache.bounds.insert(
             entity,
             BoundingBox::from_min_max(
-                paragraph_bounds.x + bounds.x,
-                paragraph_bounds.y + bounds.y,
-                paragraph_bounds.x + bounds.right(),
-                paragraph_bounds.y + bounds.bottom(),
+                origin.0 + bounds.x,
+                origin.1 + bounds.y,
+                origin.0 + bounds.right(),
+                origin.1 + bounds.bottom(),
             ),
         );
     }
@@ -1598,6 +1629,125 @@ mod tests {
             crate::systems::hover_system(cx, Entity::root());
             assert_eq!(cx.hovered, span.get(), "below {height}px, the span is at {text:?}");
         }
+    }
+
+    #[test]
+    fn text_starts_inside_the_padding_and_follows_the_alignment() {
+        let mut cx = Context::default();
+        let label = Label::new(&mut cx, "text")
+            .padding_left(Pixels(30.0))
+            .padding_top(Pixels(16.0))
+            .padding_right(Pixels(12.0))
+            .padding_bottom(Pixels(20.0))
+            .entity();
+        text_system(&mut cx);
+        let paragraph = cx.text_context.text_paragraphs.get_mut(label).expect("paragraph is built");
+        paragraph.layout(100.0);
+        let height = paragraph.height();
+        let bounds = BoundingBox { x: 10.25, y: 20.25, w: 200.0, h: 190.0 };
+
+        // The paddings leave 36 to 190 at a scale factor of 1, and 52 to 170 at 2. The bounds start
+        // a quarter of a pixel off, and the text starts on a whole one.
+        for (scale, direction, alignment, x, y) in [
+            (1.0, Direction::LeftToRight, Alignment::TopRight, 40.0, 36.0),
+            (1.0, Direction::LeftToRight, Alignment::Center, 40.0, 113.0 - height / 2.0),
+            (1.0, Direction::LeftToRight, Alignment::BottomLeft, 40.0, 190.0 - height),
+            (1.0, Direction::RightToLeft, Alignment::TopLeft, 22.0, 36.0),
+            (2.0, Direction::LeftToRight, Alignment::TopLeft, 70.0, 52.0),
+            (2.0, Direction::RightToLeft, Alignment::BottomRight, 34.0, 170.0 - height),
+        ] {
+            cx.style.dpi_factor = scale;
+            cx.style.direction.insert(label, direction);
+            cx.style.alignment.insert(label, alignment);
+            assert_eq!(
+                text_origin(&cx.style, label, bounds, paragraph),
+                (x, (y + 0.25).round()),
+                "{direction:?}, {alignment:?} at {scale}x"
+            );
+        }
+    }
+
+    #[test]
+    fn a_span_is_bounded_and_hovered_where_its_text_is_painted() {
+        const CSS: &str = "label { width: 200px; height: 90px; }
+            text-span { background-color: #0000ff; }
+            .left { padding-left: 30px; }
+            .top { padding-top: 16px; }
+            .right { padding-right: 30px; alignment: top-right; }
+            .bottom { padding-bottom: 20px; alignment: bottom-left; }
+            .center { alignment: center; }
+            .end { alignment: bottom-right; }
+            .rtl { direction: rtl; }
+            .rtl-left { direction: rtl; padding-left: 30px; }
+            .rtl-right { direction: rtl; padding-right: 30px; }
+            .auto { width: auto; height: auto; padding: 16px 10px 4px 30px; }";
+        // The fixed size makes most of these change where the text is and not the label's bounds.
+        const CLASSES: [&str; 11] = [
+            "plain",
+            "left",
+            "top",
+            "right",
+            "bottom",
+            "center",
+            "end",
+            "rtl",
+            "rtl-left",
+            "rtl-right",
+            "auto",
+        ];
+
+        let mut wrong = Vec::new();
+        for scale in [1.0, 1.5] {
+            let mut cx = Context::default();
+            cx.add_stylesheet(CSS).unwrap();
+            cx.style.dpi_factor = scale;
+            let current = Signal::new("");
+            let span = std::cell::Cell::new(Entity::null());
+            let mut label = Label::rich(&mut cx, "lead ", |cx| {
+                span.set(
+                    TextSpan::new(cx, "span", |_| {}).pointer_events(PointerEvents::Auto).entity(),
+                );
+            });
+            for class in CLASSES {
+                label = label.toggle_class(class, current.map(move |current| *current == class));
+            }
+            let mut backend = windowed(cx);
+            let mut surface = skia_safe::surfaces::raster_n32_premul((400, 200)).unwrap();
+            let mut dirty = skia_safe::surfaces::raster_n32_premul((400, 200)).unwrap();
+
+            for class in CLASSES {
+                current.set(class);
+                layout_frame(&mut backend);
+                assert!(backend.draw(Entity::root(), &mut surface, &mut dirty));
+
+                // The span's background is painted behind its text.
+                let pixels = surface.peek_pixels().unwrap();
+                let painted = (0..200)
+                    .flat_map(|y| (0..400).map(move |x| (x, y)))
+                    .filter(|&at| pixels.get_color(at) == skia_safe::Color::BLUE)
+                    .map(|(x, y)| BoundingBox { x: x as f32, y: y as f32, w: 1.0, h: 1.0 })
+                    .reduce(|a, b| a.union(&b))
+                    .expect("the span is painted");
+
+                let cx = &mut backend.0;
+                let bounds = cx.cache.get_bounds(span.get());
+                (cx.mouse.cursor_x, cx.mouse.cursor_y) = painted.center();
+                crate::systems::hover_system(cx, Entity::root());
+                let hit = cx.hovered == span.get();
+                let off = [
+                    bounds.x - painted.x,
+                    bounds.y - painted.y,
+                    bounds.right() - painted.right(),
+                    bounds.bottom() - painted.bottom(),
+                ];
+                if !hit || off.iter().any(|off| off.abs() > 1.0) {
+                    wrong.push(format!(
+                        "{class} at {scale}x: painted {painted:?}, bounds {bounds:?}, hit: {hit}"
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]
