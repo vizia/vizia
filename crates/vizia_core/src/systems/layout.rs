@@ -128,7 +128,7 @@ pub(crate) fn layout_system(cx: &mut Context) {
 
         for entity in iter {
             cx.current = entity;
-            if cx.style.display.get(entity).copied().unwrap_or_default() == Display::None {
+            if !cx.style.has_own_box(entity) {
                 continue;
             }
             // Morphorm produces relative positions so convert to absolute.

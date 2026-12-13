@@ -492,6 +492,15 @@ impl Style {
         }
     }
 
+    /// Whether the entity is laid out, drawn and has its text built as a box of its own.
+    ///
+    /// A [`TextSpan`] never is, whatever its `display`: it's always inline, so its text is shaped,
+    /// placed and painted as part of its label's paragraph.
+    pub(crate) fn has_own_box(&self, entity: Entity) -> bool {
+        self.display.get(entity).copied().unwrap_or_default() != Display::None
+            && !self.text_span.get(entity).copied().unwrap_or_default()
+    }
+
     pub(crate) fn resolved_font_weight(
         &self,
         tree: &Tree<Entity>,

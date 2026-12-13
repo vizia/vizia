@@ -33,7 +33,7 @@ pub(crate) fn text_system(cx: &mut Context) {
         }
 
         if cx.style.text.contains(entity)
-            && cx.style.display.get(entity).copied().unwrap_or_default() != Display::None
+            && cx.style.has_own_box(entity)
             && let Some(paragraph) =
                 build_paragraph(entity, &mut cx.style, &cx.tree, cx.text_context.font_collection())
         {
@@ -821,13 +821,6 @@ mod tests {
             missed.is_empty(),
             "labels not queued after a span's direction changed: {missed:?}"
         );
-
-        // The displayed span builds a paragraph of its own, which now starts on the right.
-        text_system(&mut backend.0);
-        let paragraph =
-            backend.0.text_context.text_paragraphs.get_mut(own.get()).expect("paragraph is built");
-        paragraph.layout(400.0);
-        assert!(paragraph.get_line_metrics()[0].left > 0.0);
     }
 
     #[test]
@@ -1748,6 +1741,79 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn a_displayed_span_behaves_like_a_hidden_one() {
+        let mut cx = Context::default();
+        let size = Signal::new(16.0f32);
+        let width = Signal::new(Units::Auto);
+        let mut label = |display| {
+            let span = std::cell::Cell::new(Entity::null());
+            let label = Label::rich(&mut cx, "lead", |cx| {
+                let handle = TextSpan::new(cx, "span", |_| {})
+                    .background_color(Color::rgb(255, 220, 0))
+                    .pointer_events(PointerEvents::Auto)
+                    .width(width)
+                    .display(display);
+                span.set(handle.entity());
+            })
+            .font_size(size)
+            .width(Auto)
+            .entity();
+            (label, span.get())
+        };
+        let control = label(Display::None);
+        let displayed = label(Display::Flex);
+        let mut backend = windowed(cx);
+        let mut surface = skia_safe::surfaces::raster_n32_premul((400, 200)).unwrap();
+        let mut dirty = skia_safe::surfaces::raster_n32_premul((400, 200)).unwrap();
+
+        // The first build, a change that rebuilds the paragraphs, and one that only lays out again.
+        for frame in ["first frame", "font size change", "width change"] {
+            match frame {
+                "font size change" => size.set(10.0),
+                "width change" => width.set(Pixels(80.0)),
+                _ => {}
+            }
+            layout_frame(&mut backend);
+            assert!(backend.draw(Entity::root(), &mut surface, &mut dirty));
+
+            let cx = &mut backend.0;
+            let mut wrong = Vec::new();
+            for (name, (label, span)) in [("hidden", control), ("displayed", displayed)] {
+                let range = cx.style.text_range.get(span).cloned();
+                let bounds = cx.cache.get_bounds(span);
+                let text = text_bounds(cx, label, 4..8);
+                (cx.mouse.cursor_x, cx.mouse.cursor_y) = text.center();
+                crate::systems::hover_system(cx, Entity::root());
+                let hit = if cx.hovered == span { "the span" } else { "not the span" };
+                if range != Some(4..8) || bounds != text || cx.hovered != span {
+                    wrong.push(format!(
+                        "{name} span: range {range:?}, bounds {bounds:?}, text {text:?}, hits {hit}"
+                    ));
+                }
+            }
+
+            let [control, displayed] = [control, displayed].map(|(label, _)| label);
+            let (above, below) = (cx.cache.get_bounds(control), cx.cache.get_bounds(displayed));
+            if (above.w, above.h) != (below.w, below.h) {
+                wrong.push(format!("label bounds {above:?} and {below:?}"));
+            }
+            let pixels = surface.peek_pixels().unwrap();
+            let rows = text_bounds(cx, control, 0..8).h.ceil() as i32;
+            let differing = (0..rows)
+                .flat_map(|y| (0..400).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    pixels.get_color((x, y + above.y as i32))
+                        != pixels.get_color((x, y + below.y as i32))
+                })
+                .count();
+            if differing > 0 {
+                wrong.push(format!("{differing} pixels differ between the labels"));
+            }
+            assert!(wrong.is_empty(), "{frame}: {wrong:#?}");
+        }
     }
 
     #[test]

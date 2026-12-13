@@ -282,8 +282,8 @@ fn draw_entity(
 ) {
     let current = cx.current;
 
-    // Skip views with display: none.
-    if cx.display() == Display::None {
+    // Skip views with display: none, and spans, which are painted by their label.
+    if !cx.style.has_own_box(current) {
         return;
     }
 
