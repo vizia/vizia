@@ -359,7 +359,7 @@ where
         else {
             return;
         };
-        cx.style.text.insert(entity, peek_text);
+        cx.style.set_text(cx.tree, entity, peek_text);
 
         // Text edits don't go through `sync_editor_layout` (only triggered by
         // `GeometryChanged`), so a paste that flips the auto-detected direction/alignment must
@@ -1275,7 +1275,7 @@ fn push_editor_text_and_rebuild(entity: Entity, cx: &mut Context, display: &str)
     // The editor's actual content lives in the parley buffer, not `style.text`, but
     // `resolved_text_direction`/`resolve_text_align` read `style.text` to auto-detect RTL
     // content, so keep it mirrored here.
-    cx.style.text.insert(entity, display.to_string());
+    cx.style.set_text(&cx.tree, entity, display.to_string());
 
     if let Some(mut driver) = cx.text_context.editor_driver(entity) {
         let layout = driver.layout().clone();
@@ -1458,6 +1458,29 @@ mod tests {
         let editor = cx.text_context.plain_editors.get(entity).unwrap();
         assert_eq!(editor.raw_text(), "\u{e9}xy");
         assert_eq!(editor.raw_selection().text_range(), 2..3);
+    }
+
+    #[test]
+    fn auto_direction_restyles_after_bound_and_edited_text_changes() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        cx.add_stylesheet(".item { width: 10px; } .item:dir(rtl) { width: 20px; }").unwrap();
+        let value = Signal::new("left".to_string());
+        let entity = Textbox::new(&mut cx, value).class("item").direction(Direction::Auto).entity();
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        assert_eq!(cx.style.width.get(entity), Some(&Units::Pixels(10.0)));
+
+        value.set("\u{05d0}".to_string());
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        assert_eq!(cx.style.width.get(entity), Some(&Units::Pixels(20.0)));
+
+        cx.emit_to(entity, TextEvent::Clear);
+        cx.emit_to(entity, TextEvent::InsertText("left".into()));
+        EventManager::new().flush_events(&mut cx, |_| {});
+        crate::systems::style_system(&mut cx);
+        assert_eq!(cx.style.width.get(entity), Some(&Units::Pixels(10.0)));
     }
 }
 
