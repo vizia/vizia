@@ -321,6 +321,7 @@ pub(crate) fn font_for_run(
         })
     };
     let mut font = Font::new(typeface, run.font_size());
+    font.set_subpixel(true);
     font.set_embolden(synthesis.embolden());
     if let Some(angle) = synthesis.skew() {
         font.set_skew_x(-angle.to_radians().tan());
@@ -1100,7 +1101,7 @@ mod tests {
         actual.canvas().clear(skia_safe::Color::WHITE);
         expected.canvas().clear(skia_safe::Color::WHITE);
         for run in &shaped.line_runs[0] {
-            actual.canvas().draw_text_blob(&run.blob, (run.x_offset, 0.0), &run.paint);
+            actual.canvas().draw_text_blob(&run.blob, (run.x_offset + 0.25, 0.0), &run.paint);
         }
 
         let line = shaped.pre_shaped.parley_layout.lines().next().unwrap();
@@ -1114,7 +1115,8 @@ mod tests {
             let typeface = shaped.pre_shaped.typefaces.get(&(font_data.data.id(), font_data.index)).unwrap();
             let style_index = u32::from_le_bytes(glyph_run.style().brush) as usize;
             let style = &shaped.pre_shaped.render_styles[style_index];
-            let font = super::font_for_run(typeface.clone(), run, &style.variations);
+            let mut font = super::font_for_run(typeface.clone(), run, &style.variations);
+            font.set_subpixel(true);
             let glyphs: Vec<_> = glyph_run.positioned_glyphs().collect();
             if glyphs.is_empty() {
                 continue;
@@ -1126,7 +1128,7 @@ mod tests {
                 ids[index] = u16::try_from(glyph.id).unwrap();
                 positions[index] = skia_safe::Point::new(glyph.x, glyph.y);
             }
-            expected.canvas().draw_text_blob(&builder.make().unwrap(), (0.0, 0.0), &style.paint.fill);
+            expected.canvas().draw_text_blob(&builder.make().unwrap(), (0.25, 0.0), &style.paint.fill);
         }
         assert!(has_multiple_glyphs && has_vertical_offset);
         let actual_pixels = actual.peek_pixels().unwrap();
