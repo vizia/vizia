@@ -38,7 +38,7 @@ impl Node for Entity {
     }
 
     fn visible(&self, store: &Self::Store) -> bool {
-        store.display.get(*self).copied().map(|display| display == Display::Flex).unwrap_or(true)
+        store.has_own_box(*self)
     }
 
     fn layout_type(&self, store: &Self::Store) -> Option<morphorm::LayoutType> {

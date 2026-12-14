@@ -1044,6 +1044,7 @@ mod tests {
     use std::cell::RefCell;
     use std::path::PathBuf;
     use std::rc::Rc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use vizia_id::GenerationalId;
     use vizia_storage::TreeIterator;
@@ -1921,6 +1922,290 @@ mod tests {
         dispatch(&mut cx, WindowEvent::MouseMove(10.0, 70.0));
         assert_eq!(cx.0.hovered, hovered);
         assert_eq!(open_tooltips(&cx), [hovered]);
+    }
+
+    /// A window with a link in a rich label between two views that can be tabbed to. The link is a
+    /// span nested in another one, and counts its presses.
+    fn link_between_views(display: Display) -> (BackendContext, [Entity; 3], Arc<AtomicUsize>) {
+        let mut cx = BackendContext::new(Context::new());
+        cx.0.windows.insert(Entity::root(), Default::default());
+        cx.0.add_built_in_styles();
+        let presses = Arc::new(AtomicUsize::new(0));
+        let link = std::cell::Cell::new(Entity::null());
+        let before = Element::new(&mut cx.0).size(Pixels(20.0)).navigable(true).entity();
+        Label::rich(&mut cx.0, "lead ", |cx| {
+            TextSpan::new(cx, "outer ", |cx| {
+                let presses = presses.clone();
+                link.set(
+                    TextSpan::new(cx, "link", |_| {})
+                        .display(display)
+                        .pointer_events(PointerEvents::Auto)
+                        .navigable(true)
+                        .on_press(move |_| {
+                            presses.fetch_add(1, Ordering::Relaxed);
+                        })
+                        .entity(),
+                );
+            })
+            .display(display);
+        });
+        let after = Element::new(&mut cx.0).size(Pixels(20.0)).navigable(true).entity();
+        cx.set_window_size(Entity::root(), 200.0, 100.0);
+        EventManager::new().flush_events(&mut cx.0, |_| {});
+        cx.process_style_updates();
+        cx.process_visual_updates();
+        (cx, [before, link.get(), after], presses)
+    }
+
+    #[test]
+    fn a_navigable_span_is_a_tab_stop_whatever_its_display() {
+        for display in [Display::None, Display::Flex] {
+            let (mut cx, views, _) = link_between_views(display);
+            let mut tab = |modifiers| {
+                *cx.modifiers() = modifiers;
+                dispatch(&mut cx, WindowEvent::KeyDown(Code::Tab, None));
+                // The style system moves focus off hidden views.
+                cx.process_style_updates();
+                EventManager::new().flush_events(&mut cx.0, |_| {});
+                views.iter().position(|view| *view == cx.focused())
+            };
+            let forward = [(); 4].map(|_| tab(Modifiers::empty()));
+            assert_eq!(forward, [Some(0), Some(1), Some(2), Some(0)], "tab, {display:?}");
+            let backward = [(); 4].map(|_| tab(Modifiers::SHIFT));
+            assert_eq!(backward, [Some(2), Some(1), Some(0), Some(2)], "shift+tab, {display:?}");
+        }
+    }
+
+    #[test]
+    fn a_span_in_a_hidden_label_is_not_a_tab_stop() {
+        let (mut cx, views, _) = link_between_views(Display::Flex);
+        let label = cx.0.tree.get_parent(views[1]).and_then(|outer| cx.0.tree.get_parent(outer));
+        cx.0.style.display.insert(label.unwrap(), Display::None);
+        cx.0.needs_relayout();
+        cx.process_visual_updates();
+        assert_eq!(cx.0.cache.get_bounds(views[2]).y, 20.0, "the label should take no space");
+
+        for modifiers in [Modifiers::empty(), Modifiers::SHIFT] {
+            *cx.modifiers() = modifiers;
+            for _ in 0..3 {
+                dispatch(&mut cx, WindowEvent::KeyDown(Code::Tab, None));
+                assert_ne!(cx.focused(), views[1], "{modifiers:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn views_in_a_hidden_parent_are_not_tab_stops() {
+        fn hidden(cx: &mut Context) {
+            Label::rich(cx, "lead ", |cx| {
+                TextSpan::new(cx, "link", |_| {}).navigable(true);
+            })
+            .display(Display::None);
+            VStack::new(cx, |cx| {
+                Element::new(cx).navigable(true);
+            })
+            .display(Display::None);
+        }
+
+        // Tab wraps around to the first view in the tree and shift+tab to the last, so there are
+        // hidden ones at both ends.
+        let mut cx = BackendContext::new(Context::new());
+        cx.0.windows.insert(Entity::root(), Default::default());
+        hidden(&mut cx.0);
+        let first = Element::new(&mut cx.0).navigable(true).entity();
+        let last = Element::new(&mut cx.0).navigable(true).entity();
+        hidden(&mut cx.0);
+        cx.process_style_updates();
+
+        for modifiers in [Modifiers::empty(), Modifiers::SHIFT] {
+            *cx.modifiers() = modifiers;
+            cx.with_current(first, |cx| cx.focus());
+            let stops = [(); 4].map(|_| {
+                dispatch(&mut cx, WindowEvent::KeyDown(Code::Tab, None));
+                // The style system moves focus off hidden views.
+                cx.process_style_updates();
+                EventManager::new().flush_events(&mut cx.0, |_| {});
+                cx.focused()
+            });
+            assert_eq!(stops, [last, first, last, first], "{modifiers:?}");
+        }
+    }
+
+    #[test]
+    fn tab_moves_both_ways_inside_a_hidden_focus_lock() {
+        let mut cx = BackendContext::new(Context::new());
+        cx.0.windows.insert(Entity::root(), Default::default());
+        let items = std::cell::Cell::new([Entity::null(); 3]);
+        VStack::new(&mut cx.0, |cx| {
+            items.set([(); 3].map(|_| {
+                // A hidden view inside the lock is still skipped.
+                VStack::new(cx, |cx| {
+                    Element::new(cx).navigable(true);
+                })
+                .display(Display::None);
+                Element::new(cx).navigable(true).entity()
+            }));
+        })
+        .display(Display::None)
+        .lock_focus_to_within();
+
+        let [first, middle, last] = items.get();
+        for (modifiers, expected) in [(Modifiers::empty(), last), (Modifiers::SHIFT, first)] {
+            *cx.modifiers() = modifiers;
+            cx.with_current(middle, |cx| cx.focus());
+            dispatch(&mut cx, WindowEvent::KeyDown(Code::Tab, None));
+            assert_eq!(cx.focused(), expected, "{modifiers:?}");
+        }
+    }
+
+    #[test]
+    fn focus_goes_to_the_window_when_a_page_is_hidden_with_its_dialog() {
+        let mut cx = BackendContext::new(Context::new());
+        cx.0.windows.insert(Entity::root(), Default::default());
+        cx.0.add_stylesheet(".closed { display: none; }").unwrap();
+        let closed = Signal::new(false);
+        let items = std::cell::Cell::new([Entity::null(); 2]);
+        VStack::new(&mut cx.0, |cx| {
+            let button = Button::new(cx, |cx| Label::new(cx, "open")).entity();
+            cx.with_current(button, |cx| cx.focus());
+            VStack::new(cx, |cx| {
+                items.set([button, Element::new(cx).navigable(true).entity()]);
+            })
+            .lock_focus_to_within();
+        })
+        .toggle_class("closed", closed);
+        cx.process_style_updates();
+        let [button, item] = items.get();
+        assert_eq!(cx.focused(), item, "the dialog should have focus");
+
+        closed.set(true);
+        crate::systems::binding_system(&mut cx.0);
+        cx.process_style_updates();
+        assert_eq!(cx.focused(), Entity::root(), "the hidden button is {button:?}");
+    }
+
+    #[test]
+    fn a_dialog_takes_focus_when_its_hidden_parent_is_shown_in_the_same_update() {
+        let mut cx = BackendContext::new(Context::new());
+        cx.0.windows.insert(Entity::root(), Default::default());
+        cx.0.add_stylesheet(".overlay { display: none; } .overlay.open { display: flex; }")
+            .unwrap();
+        let open = Signal::new(false);
+        let outside = Element::new(&mut cx.0).navigable(true).entity();
+        let item = Rc::new(std::cell::Cell::new(Entity::null()));
+        let first_shown = item.clone();
+        VStack::new(&mut cx.0, move |cx| {
+            Binding::new(cx, open, move |cx| {
+                if open.get() {
+                    let item = first_shown.clone();
+                    VStack::new(cx, move |cx| {
+                        VStack::new(cx, |cx| {
+                            Element::new(cx).navigable(true);
+                        })
+                        .display(Display::None);
+                        item.set(Element::new(cx).navigable(true).entity());
+                        Element::new(cx).navigable(true);
+                    })
+                    .lock_focus_to_within();
+                }
+            });
+        })
+        .class("overlay")
+        .toggle_class("open", open);
+        cx.process_style_updates();
+        cx.with_current(outside, |cx| cx.focus());
+
+        // The dialog is built before the styles that show its parent are applied.
+        open.set(true);
+        for _ in 0..2 {
+            crate::systems::binding_system(&mut cx.0);
+            cx.process_style_updates();
+            EventManager::new().flush_events(&mut cx.0, |_| {});
+        }
+        assert_ne!(item.get(), Entity::null(), "the dialog should be open");
+        assert_eq!(cx.focused(), item.get());
+    }
+
+    #[test]
+    fn a_menu_opens_on_its_first_shown_item() {
+        let mut cx = BackendContext::new(Context::new());
+        cx.0.windows.insert(Entity::root(), Default::default());
+        let item = Rc::new(std::cell::Cell::new(Entity::null()));
+        let first_shown = item.clone();
+        let menu = Submenu::new(
+            &mut cx.0,
+            |cx| Label::new(cx, "menu"),
+            move |cx| {
+                Label::rich(cx, "lead ", |cx| {
+                    TextSpan::new(cx, "link", |_| {}).focusable(true);
+                })
+                .display(Display::None);
+                first_shown.set(Element::new(cx).focusable(true).entity());
+            },
+        )
+        .entity();
+        cx.with_current(menu, |cx| cx.focus());
+
+        dispatch(&mut cx, WindowEvent::KeyDown(Code::ArrowDown, None));
+        crate::systems::binding_system(&mut cx.0);
+        assert_ne!(item.get(), Entity::null(), "the menu should be open");
+        assert_eq!(cx.focused(), item.get());
+    }
+
+    #[test]
+    fn arrow_keys_move_between_the_links_in_a_menu() {
+        for display in [Display::None, Display::Flex] {
+            let mut cx = BackendContext::new(Context::new());
+            cx.0.windows.insert(Entity::root(), Default::default());
+            let links = Rc::new(RefCell::new(Vec::new()));
+            let spans = links.clone();
+            let menu = Submenu::new(
+                &mut cx.0,
+                |cx| Label::new(cx, "menu"),
+                move |cx| {
+                    let spans = spans.clone();
+                    Label::rich(cx, "lead ", move |cx| {
+                        for text in ["first", "second"] {
+                            let span = TextSpan::new(cx, text, |_| {});
+                            let span = span.display(display).focusable(true).entity();
+                            spans.borrow_mut().push(span);
+                        }
+                    });
+                },
+            )
+            .entity();
+            cx.with_current(menu, |cx| cx.focus());
+
+            // The first press opens the menu.
+            let stops = [(); 3].map(|_| {
+                dispatch(&mut cx, WindowEvent::KeyDown(Code::ArrowDown, None));
+                crate::systems::binding_system(&mut cx.0);
+                cx.process_style_updates();
+                EventManager::new().flush_events(&mut cx.0, |_| {});
+                links.borrow().iter().position(|link| *link == cx.focused())
+            });
+            assert_eq!(stops, [Some(0), Some(1), Some(0)], "{display:?}");
+        }
+    }
+
+    #[test]
+    fn a_navigable_span_keeps_focus_after_a_click_and_is_pressed_with_the_keyboard() {
+        for display in [Display::None, Display::Flex] {
+            let (mut cx, [_, link, _], presses) = link_between_views(display);
+            let (x, y) = cx.0.cache.get_bounds(link).center();
+            dispatch(&mut cx, WindowEvent::MouseMove(x, y));
+            dispatch(&mut cx, WindowEvent::MouseDown(MouseButton::Left));
+            dispatch(&mut cx, WindowEvent::MouseUp(MouseButton::Left));
+            cx.process_style_updates();
+            EventManager::new().flush_events(&mut cx.0, |_| {});
+            assert_eq!((cx.focused(), presses.load(Ordering::Relaxed)), (link, 1), "{display:?}");
+
+            for (code, count) in [(Code::Enter, 2), (Code::Space, 3)] {
+                dispatch(&mut cx, WindowEvent::KeyDown(code, None));
+                dispatch(&mut cx, WindowEvent::KeyUp(code, None));
+                assert_eq!(presses.load(Ordering::Relaxed), count, "{code:?}, {display:?}");
+            }
+        }
     }
 
     /// Whether a view has `:focus` and `:focus-visible`, and whether its parent has `:focus-within`.

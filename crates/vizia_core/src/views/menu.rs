@@ -1,10 +1,11 @@
 use crate::modifiers::ModalEvent;
-use crate::style::{Abilities, Display};
+use crate::style::Abilities;
 use crate::{icons::ICON_CHEVRON_RIGHT, prelude::*};
 
 fn first_focusable_descendant(tree: &Tree<Entity>, style: &Style, root: Entity) -> Option<Entity> {
     vizia_storage::TreeIterator::subtree(tree, root).skip(1).find(|node| {
-        if style.display.get(*node).copied().unwrap_or_default() == Display::None {
+        let mut within_menu = node.parent_iter(tree).take_while(|entity| *entity != root);
+        if within_menu.any(|entity| style.is_hidden(entity)) {
             return false;
         }
         if style.disabled.get(*node).copied().unwrap_or_default() {
@@ -19,7 +20,7 @@ fn first_focusable_descendant(tree: &Tree<Entity>, style: &Style, root: Entity) 
 }
 
 fn is_focusable_item(cx: &EventContext, entity: Entity) -> bool {
-    if cx.style.display.get(entity).copied().unwrap_or_default() == Display::None {
+    if cx.style.is_hidden(entity) {
         return false;
     }
 

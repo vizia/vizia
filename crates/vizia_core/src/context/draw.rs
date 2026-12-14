@@ -14,7 +14,8 @@ use crate::cache::CachedData;
 use crate::events::ViewHandler;
 use crate::prelude::*;
 use crate::resource::{ImageOrSvg, ResourceManager};
-use crate::text::{TextContext, resolved_text_direction};
+use crate::systems::text_origin;
+use crate::text::TextContext;
 use vizia_input::MouseState;
 
 use super::ModelData;
@@ -2389,52 +2390,8 @@ impl DrawContext<'_> {
     /// Draw any text for the current view.
     pub fn draw_text(&mut self, canvas: &Canvas) {
         if let Some(paragraph) = self.text_context.text_paragraphs.get(self.current) {
-            let bounds = self.bounds();
-
-            let alignment = self.alignment();
-
-            let (mut top, _) = match alignment {
-                Alignment::TopLeft => (0.0, 0.0),
-                Alignment::TopCenter => (0.0, 0.5),
-                Alignment::TopRight => (0.0, 1.0),
-                Alignment::Left => (0.5, 0.0),
-                Alignment::Center => (0.5, 0.5),
-                Alignment::Right => (0.5, 1.0),
-                Alignment::BottomLeft => (1.0, 0.0),
-                Alignment::BottomCenter => (1.0, 0.5),
-                Alignment::BottomRight => (1.0, 1.0),
-            };
-
-            let padding_top = match self.padding_top() {
-                Units::Pixels(val) => val,
-                _ => 0.0,
-            };
-
-            let padding_bottom = match self.padding_bottom() {
-                Units::Pixels(val) => val,
-                _ => 0.0,
-            };
-
-            top *= bounds.height() - padding_top - padding_bottom - paragraph.height();
-
-            let mut padding_left = match self.padding_left() {
-                Units::Pixels(val) => val,
-                _ => 0.0,
-            };
-
-            let mut padding_right = match self.padding_right() {
-                Units::Pixels(val) => val,
-                _ => 0.0,
-            };
-
-            if resolved_text_direction(self.style, self.current) == Direction::RightToLeft {
-                std::mem::swap(&mut padding_left, &mut padding_right);
-            }
-
-            paragraph.paint(
-                canvas,
-                ((bounds.x + padding_left).round(), (bounds.y + padding_top + top).round()),
-            );
+            let origin = text_origin(self.style, self.current, self.bounds(), paragraph);
+            paragraph.paint(canvas, origin);
         }
     }
 }

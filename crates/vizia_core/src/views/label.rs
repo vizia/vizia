@@ -184,6 +184,8 @@ impl View for Label {
 }
 
 /// A view which represents a span of text within a label.
+///
+/// A span is always inline: its label lays out and paints its text, whatever the span's `display`.
 pub struct TextSpan {}
 
 impl TextSpan {

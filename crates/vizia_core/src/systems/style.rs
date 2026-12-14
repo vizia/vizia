@@ -569,19 +569,14 @@ pub(crate) fn text_invalidation_system(cx: &mut Context) {
         .collect::<Vec<_>>();
     let roots = inheritance_roots(&cx.tree, &invalidated, &cx.style.text_construction);
     // A span is shaped as part of its enclosing paragraph, so its change rebuilds that paragraph.
-    // `add_block` includes spans whatever their `display`, so the chain of spans is followed to the
-    // first non-span parent, rebuilding each displayed entity on the way: a displayed span builds its
-    // own paragraph as well.
+    // The paragraph belongs to the first parent that isn't a span itself.
     for entity in invalidated {
-        if cx.style.text_span.get(entity).copied().unwrap_or_default() {
-            for current in LayoutParentIterator::new(&cx.tree, entity) {
-                if cx.style.display.get(current).copied().unwrap_or_default() != Display::None {
-                    cx.style.needs_text_update(current);
-                }
-                if !cx.style.text_span.get(current).copied().unwrap_or_default() {
-                    break;
-                }
-            }
+        let is_span = |entity| cx.style.text_span.get(entity).copied().unwrap_or_default();
+        if is_span(entity)
+            && let Some(label) =
+                LayoutParentIterator::new(&cx.tree, entity).find(|parent| !is_span(*parent))
+        {
+            cx.style.needs_text_update(label);
         }
     }
     for entity in subtrees(&cx.tree, &roots) {
@@ -1827,7 +1822,6 @@ pub(crate) fn style_system(cx: &mut Context) {
 /// focus falls back to [`Entity::root`] so keystrokes route to the
 /// window rather than to an invisible view.
 fn invalidate_focus_on_hidden(cx: &mut Context) {
-    use crate::style::Display;
     use crate::tree::focus_backward;
 
     let focused = cx.focused;
@@ -1835,12 +1829,11 @@ fn invalidate_focus_on_hidden(cx: &mut Context) {
         return;
     }
 
-    let hidden = std::iter::once(focused)
-        .chain(focused.parent_iter(&cx.tree))
-        .any(|entity| cx.style.display.get(entity).copied().unwrap_or_default() == Display::None);
+    let is_hidden =
+        |entity: Entity| entity.parent_iter(&cx.tree).any(|entity| cx.style.is_hidden(entity));
     let disabled = cx.style.disabled.get(focused).cloned().unwrap_or_default();
 
-    if !hidden && !disabled {
+    if !is_hidden(focused) && !disabled {
         return;
     }
 
@@ -1848,8 +1841,10 @@ fn invalidate_focus_on_hidden(cx: &mut Context) {
     // for keyboard navigation: respect any active modal-focus lock from
     // `lock_focus_to_within`, otherwise scope to the entire tree.
     let lock_focus_to = cx.focus_stack.last().copied().unwrap_or(Entity::root());
-    let new_target =
-        focus_backward(&cx.tree, &cx.style, focused, lock_focus_to).unwrap_or(Entity::root());
+    // `focus_backward` doesn't check above `lock_focus_to`, which can be hidden as well.
+    let new_target = focus_backward(&cx.tree, &cx.style, focused, lock_focus_to)
+        .filter(|target| !is_hidden(*target))
+        .unwrap_or(Entity::root());
 
     cx.with_current(new_target, |cx| cx.focus());
 }

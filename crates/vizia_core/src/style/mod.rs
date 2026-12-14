@@ -492,6 +492,26 @@ impl Style {
         }
     }
 
+    /// Whether the entity is laid out, drawn and has its text built as a box of its own.
+    ///
+    /// A [`TextSpan`] never is, whatever its `display`: it's always inline, so its text is shaped,
+    /// placed and painted as part of its label's paragraph.
+    pub(crate) fn has_own_box(&self, entity: Entity) -> bool {
+        !self.is_hidden(entity) && !self.is_text_span(entity)
+    }
+
+    /// Whether the entity isn't shown at all, so it can't be hovered or focused.
+    ///
+    /// A [`TextSpan`] shows with its label, whatever its own `display`.
+    pub(crate) fn is_hidden(&self, entity: Entity) -> bool {
+        !self.is_text_span(entity)
+            && self.display.get(entity).copied().unwrap_or_default() == Display::None
+    }
+
+    fn is_text_span(&self, entity: Entity) -> bool {
+        self.text_span.get(entity).copied().unwrap_or_default()
+    }
+
     pub(crate) fn resolved_font_weight(
         &self,
         tree: &Tree<Entity>,

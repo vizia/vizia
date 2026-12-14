@@ -33,7 +33,7 @@ pub(crate) fn text_system(cx: &mut Context) {
         }
 
         if cx.style.text.contains(entity)
-            && cx.style.display.get(entity).copied().unwrap_or_default() != Display::None
+            && cx.style.has_own_box(entity)
             && let Some(paragraph) =
                 build_paragraph(entity, &mut cx.style, &cx.tree, cx.text_context.font_collection())
         {
@@ -140,7 +140,8 @@ pub(crate) fn text_layout_system(cx: &mut Context) {
                 }
             }
 
-            layout_span(&cx.style, &mut cx.cache, &cx.tree, entity, paragraph, bounds);
+            let origin = text_origin(&cx.style, entity, bounds, paragraph);
+            layout_span(&mut cx.style, &mut cx.cache, &cx.tree, entity, paragraph, origin);
 
             redraw_entities.push(entity);
         }
@@ -151,13 +152,44 @@ pub(crate) fn text_layout_system(cx: &mut Context) {
     cx.style.text_layout.clear();
 }
 
-pub fn layout_span(
+/// Where the paragraph of `entity` is painted, given the entity's `bounds`.
+pub(crate) fn text_origin(
     style: &Style,
+    entity: Entity,
+    bounds: BoundingBox,
+    paragraph: &Paragraph,
+) -> (f32, f32) {
+    let to_physical = |padding: Option<&Units>| match padding {
+        Some(Units::Pixels(val)) => style.logical_to_physical(*val),
+        _ => 0.0,
+    };
+    let padding_top = to_physical(style.padding_top.get(entity));
+    let padding_bottom = to_physical(style.padding_bottom.get(entity));
+    // The horizontal paddings swap sides in right-to-left text.
+    let padding_left = if resolved_text_direction(style, entity) == Direction::RightToLeft {
+        to_physical(style.padding_right.get(entity))
+    } else {
+        to_physical(style.padding_left.get(entity))
+    };
+
+    // The paragraph's lines are already aligned horizontally.
+    let align = match style.alignment.get(entity).copied().unwrap_or_default() {
+        Alignment::TopLeft | Alignment::TopCenter | Alignment::TopRight => 0.0,
+        Alignment::Left | Alignment::Center | Alignment::Right => 0.5,
+        Alignment::BottomLeft | Alignment::BottomCenter | Alignment::BottomRight => 1.0,
+    };
+    let top = align * (bounds.height() - padding_top - padding_bottom - paragraph.height());
+
+    ((bounds.x + padding_left).round(), (bounds.y + padding_top + top).round())
+}
+
+pub fn layout_span(
+    style: &mut Style,
     cache: &mut CachedData,
     tree: &Tree<Entity>,
     entity: Entity,
     paragraph: &Paragraph,
-    paragraph_bounds: BoundingBox,
+    origin: (f32, f32),
 ) -> BoundingBox {
     let mut bounds = BoundingBox::default();
     if style.text_span.get(entity).copied().unwrap_or_default()
@@ -180,23 +212,28 @@ pub fn layout_span(
     let iter = LayoutChildIterator::new(tree, entity);
     for child in iter {
         if bounds.width() == 0.0 && bounds.height() == 0.0 {
-            bounds = layout_span(style, cache, tree, child, paragraph, paragraph_bounds);
+            bounds = layout_span(style, cache, tree, child, paragraph, origin);
         } else {
-            bounds =
-                bounds.union(&layout_span(style, cache, tree, child, paragraph, paragraph_bounds));
+            bounds = bounds.union(&layout_span(style, cache, tree, child, paragraph, origin));
         }
     }
 
     if style.text_span.get(entity).copied().unwrap_or_default() {
-        cache.bounds.insert(
-            entity,
-            BoundingBox::from_min_max(
-                paragraph_bounds.x + bounds.x,
-                paragraph_bounds.y + bounds.y,
-                paragraph_bounds.x + bounds.right(),
-                paragraph_bounds.y + bounds.bottom(),
-            ),
+        // Hover skips a view when the cursor is outside its cached draw bounds. The label is
+        // redrawn after this, which updates its own cached draw bounds but not its spans'.
+        cache.draw_bounds.remove(entity);
+        let new_bounds = BoundingBox::from_min_max(
+            origin.0 + bounds.x,
+            origin.1 + bounds.y,
+            origin.0 + bounds.right(),
+            origin.1 + bounds.bottom(),
         );
+        // Layout marks the views it moves for these, but it skips spans.
+        if cache.bounds.get(entity) != Some(&new_bounds) {
+            style.needs_retransform(entity);
+            style.needs_reclip(entity);
+        }
+        cache.bounds.insert(entity, new_bounds);
     }
 
     bounds
@@ -465,7 +502,10 @@ fn add_block(
 mod tests {
     use super::*;
     use crate::context::backend::BackendContext;
+    use crate::context::{EventProxy, WindowState};
+    use crate::events::{EventManager, ProxyEvent};
     use crate::systems::{animation_system, binding_system, style_system};
+    use std::sync::{Arc, Mutex};
     use vizia_style::Property;
 
     fn paragraph_font_sizes(cx: &mut Context, entity: Entity) -> Vec<f32> {
@@ -786,13 +826,6 @@ mod tests {
             missed.is_empty(),
             "labels not queued after a span's direction changed: {missed:?}"
         );
-
-        // The displayed span builds a paragraph of its own, which now starts on the right.
-        text_system(&mut backend.0);
-        let paragraph =
-            backend.0.text_context.text_paragraphs.get_mut(own.get()).expect("paragraph is built");
-        paragraph.layout(400.0);
-        assert!(paragraph.get_line_metrics()[0].left > 0.0);
     }
 
     #[test]
@@ -1533,6 +1566,387 @@ mod tests {
         text_system(&mut backend.0);
         for actual in paragraph_font_sizes(&mut backend.0, label) {
             assert_eq!(actual, 24.0, "the late label at the container's current font size");
+        }
+    }
+
+    /// Runs a frame up to layout.
+    fn layout_frame(backend: &mut BackendContext) {
+        binding_system(&mut backend.0);
+        backend.process_style_updates();
+        backend.process_visual_updates();
+    }
+
+    /// `cx` in a 400x200 window.
+    fn windowed(cx: Context) -> BackendContext {
+        let mut backend = BackendContext::new(cx);
+        backend.0.windows.insert(Entity::root(), WindowState::default());
+        backend.set_window_size(Entity::root(), 400.0, 200.0);
+        backend
+    }
+
+    /// Where the paragraph of `label` puts the text at `range`, in window coordinates.
+    fn text_bounds(cx: &Context, label: Entity, range: std::ops::Range<usize>) -> BoundingBox {
+        let paragraph = cx.text_context.text_paragraphs.get(label).expect("paragraph is built");
+        let rect =
+            paragraph.get_rects_for_range(range, RectHeightStyle::Tight, RectWidthStyle::Tight)[0]
+                .rect;
+        let label = cx.cache.get_bounds(label);
+        BoundingBox::from_min_max(
+            label.x + rect.left,
+            label.y + rect.top,
+            label.x + rect.right,
+            label.y + rect.bottom,
+        )
+    }
+
+    #[test]
+    fn a_span_is_hovered_where_its_text_is_after_its_label_moves() {
+        let mut cx = Context::default();
+        let space = Signal::new(Pixels(20.0));
+        let span = std::cell::Cell::new(Entity::null());
+        Element::new(&mut cx).height(space);
+        let label = Label::rich(&mut cx, "lead", |cx| {
+            span.set(
+                TextSpan::new(cx, "span", |_| {}).pointer_events(PointerEvents::Auto).entity(),
+            );
+        })
+        .entity();
+        let mut backend = windowed(cx);
+        let mut surface = skia_safe::surfaces::raster_n32_premul((400, 200)).unwrap();
+        let mut dirty = skia_safe::surfaces::raster_n32_premul((400, 200)).unwrap();
+
+        for height in [20.0, 100.0, 60.0] {
+            space.set(Pixels(height));
+            layout_frame(&mut backend);
+            assert!(backend.draw(Entity::root(), &mut surface, &mut dirty));
+
+            let cx = &mut backend.0;
+            let text = text_bounds(cx, label, 4..8);
+            assert_eq!(cx.cache.get_bounds(label).y, height);
+            (cx.mouse.cursor_x, cx.mouse.cursor_y) = text.center();
+            crate::systems::hover_system(cx, Entity::root());
+            assert_eq!(cx.hovered, span.get(), "below {height}px, the span is at {text:?}");
+        }
+    }
+
+    /// Keeps the events sent to it for the test to pass on.
+    struct ProxyLog(Arc<Mutex<Vec<ProxyEvent>>>);
+
+    impl EventProxy for ProxyLog {
+        fn send(&self, event: ProxyEvent) -> Result<(), ()> {
+            self.0.lock().unwrap().push(event);
+            Ok(())
+        }
+
+        fn make_clone(&self) -> Box<dyn EventProxy> {
+            Box::new(ProxyLog(self.0.clone()))
+        }
+    }
+
+    #[test]
+    fn hover_leaves_a_span_that_moves_away_from_a_still_cursor() {
+        for change in ["the label moves", "the label gains padding"] {
+            let mut cx = Context::default();
+            let space = Signal::new(Pixels(20.0));
+            let padding = Signal::new(Pixels(0.0));
+            let span = std::cell::Cell::new(Entity::null());
+            Element::new(&mut cx).height(space);
+            // The fixed size keeps the label's bounds the same when its padding changes.
+            let label = Label::rich(&mut cx, "lead", |cx| {
+                span.set(
+                    TextSpan::new(cx, "span", |_| {}).pointer_events(PointerEvents::Auto).entity(),
+                );
+            })
+            .size(Pixels(90.0))
+            .padding_top(padding)
+            .entity();
+            let mut backend = windowed(cx);
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            backend.set_event_proxy(Box::new(ProxyLog(sent.clone())));
+
+            layout_frame(&mut backend);
+            let cx = &mut backend.0;
+            (cx.mouse.cursor_x, cx.mouse.cursor_y) = cx.cache.get_bounds(span.get()).center();
+            crate::systems::hover_system(cx, Entity::root());
+            assert_eq!(cx.hovered, span.get());
+
+            // Laying the text out again in the same place asks for nothing.
+            sent.lock().unwrap().clear();
+            cx.style.needs_text_layout(label);
+            layout_frame(&mut backend);
+            assert_eq!(sent.lock().unwrap().len(), 0, "events sent before {change}");
+
+            match change {
+                "the label moves" => space.set(Pixels(60.0)),
+                _ => padding.set(Pixels(40.0)),
+            }
+            layout_frame(&mut backend);
+            for event in std::mem::take(&mut *sent.lock().unwrap()) {
+                backend.send_event(event.into_event());
+            }
+            EventManager::new().flush_events(&mut backend.0, |_| {});
+            assert_ne!(backend.0.hovered, span.get(), "{change}");
+        }
+    }
+
+    #[test]
+    fn a_span_with_its_own_clip_is_clipped_where_its_text_is() {
+        let mut cx = Context::default();
+        let space = Signal::new(Pixels(20.0));
+        let span = std::cell::Cell::new(Entity::null());
+        Element::new(&mut cx).height(space);
+        Label::rich(&mut cx, "lead", |cx| {
+            span.set(TextSpan::new(cx, "span", |_| {}).overflow(Overflow::Hidden).entity());
+        });
+        let mut backend = windowed(cx);
+
+        for height in [20.0, 100.0, 60.0] {
+            space.set(Pixels(height));
+            layout_frame(&mut backend);
+
+            let cache = &backend.0.cache;
+            let clip = cache.clip_path.get(span.get()).cloned().flatten().expect("the span clips");
+            let bounds = cache.get_bounds(span.get());
+            assert_eq!(*clip.bounds(), skia_safe::Rect::from(bounds), "below {height}px");
+        }
+    }
+
+    #[test]
+    fn a_span_with_its_own_transform_is_transformed_around_its_text() {
+        let mut wrong = Vec::new();
+        // How far each moves the middle of the span down, in heights of the span.
+        for (transform, down) in
+            [("scale: 2", 0.0), ("rotate: 45deg", 0.0), ("translate: 0px 100%", 1.0)]
+        {
+            let mut cx = Context::default();
+            cx.add_stylesheet(crate::util::CSS::from_string(&format!(
+                "text-span {{ overflow: hidden; {transform}; }}"
+            )))
+            .unwrap();
+            let space = Signal::new(Pixels(40.0));
+            let size = Signal::new(16.0f32);
+            let span = std::cell::Cell::new(Entity::null());
+            Element::new(&mut cx).height(space);
+            Label::rich(&mut cx, "lead", |cx| {
+                span.set(TextSpan::new(cx, "span", |_| {}).entity());
+            })
+            .font_size(size);
+            let mut backend = windowed(cx);
+
+            for frame in ["first frame", "label moves", "text grows"] {
+                match frame {
+                    "label moves" => space.set(Pixels(100.0)),
+                    "text grows" => size.set(24.0),
+                    _ => {}
+                }
+                layout_frame(&mut backend);
+
+                let cx = &backend.0;
+                let span = span.get();
+                let bounds = cx.cache.get_bounds(span);
+                let (x, y) = bounds.center();
+                let middle = cx.cache.absolute_transform(&cx.tree, span).map_point((x, y));
+                let clip = cx.cache.clip_path.get(span).cloned().flatten().expect("the span clips");
+                for (name, at) in [("transform", middle), ("clip", clip.bounds().center())] {
+                    let off = (at.x - x).hypot(at.y - y - down * bounds.h);
+                    if off > 0.01 {
+                        wrong.push(format!("{transform}, {frame}: the {name} is off by {off}"));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn text_starts_inside_the_padding_and_follows_the_alignment() {
+        let mut cx = Context::default();
+        let label = Label::new(&mut cx, "text")
+            .padding_left(Pixels(30.0))
+            .padding_top(Pixels(16.0))
+            .padding_right(Pixels(12.0))
+            .padding_bottom(Pixels(20.0))
+            .entity();
+        text_system(&mut cx);
+        let paragraph = cx.text_context.text_paragraphs.get_mut(label).expect("paragraph is built");
+        paragraph.layout(100.0);
+        let height = paragraph.height();
+        let bounds = BoundingBox { x: 10.25, y: 20.25, w: 200.0, h: 190.0 };
+
+        // The paddings leave 36 to 190 at a scale factor of 1, and 52 to 170 at 2. The bounds start
+        // a quarter of a pixel off, and the text starts on a whole one.
+        for (scale, direction, alignment, x, y) in [
+            (1.0, Direction::LeftToRight, Alignment::TopRight, 40.0, 36.0),
+            (1.0, Direction::LeftToRight, Alignment::Center, 40.0, 113.0 - height / 2.0),
+            (1.0, Direction::LeftToRight, Alignment::BottomLeft, 40.0, 190.0 - height),
+            (1.0, Direction::RightToLeft, Alignment::TopLeft, 22.0, 36.0),
+            (2.0, Direction::LeftToRight, Alignment::TopLeft, 70.0, 52.0),
+            (2.0, Direction::RightToLeft, Alignment::BottomRight, 34.0, 170.0 - height),
+        ] {
+            cx.style.dpi_factor = scale;
+            cx.style.direction.insert(label, direction);
+            cx.style.alignment.insert(label, alignment);
+            assert_eq!(
+                text_origin(&cx.style, label, bounds, paragraph),
+                (x, (y + 0.25).round()),
+                "{direction:?}, {alignment:?} at {scale}x"
+            );
+        }
+    }
+
+    #[test]
+    fn a_span_is_bounded_and_hovered_where_its_text_is_painted() {
+        const CSS: &str = "label { width: 200px; height: 90px; }
+            text-span { background-color: #0000ff; }
+            .left { padding-left: 30px; }
+            .top { padding-top: 16px; }
+            .right { padding-right: 30px; alignment: top-right; }
+            .bottom { padding-bottom: 20px; alignment: bottom-left; }
+            .center { alignment: center; }
+            .end { alignment: bottom-right; }
+            .rtl { direction: rtl; }
+            .rtl-left { direction: rtl; padding-left: 30px; }
+            .rtl-right { direction: rtl; padding-right: 30px; }
+            .auto { width: auto; height: auto; padding: 16px 10px 4px 30px; }";
+        // The fixed size makes most of these change where the text is and not the label's bounds.
+        const CLASSES: [&str; 11] = [
+            "plain",
+            "left",
+            "top",
+            "right",
+            "bottom",
+            "center",
+            "end",
+            "rtl",
+            "rtl-left",
+            "rtl-right",
+            "auto",
+        ];
+
+        let mut wrong = Vec::new();
+        for scale in [1.0, 1.5] {
+            let mut cx = Context::default();
+            cx.add_stylesheet(CSS).unwrap();
+            cx.style.dpi_factor = scale;
+            let current = Signal::new("");
+            let span = std::cell::Cell::new(Entity::null());
+            let mut label = Label::rich(&mut cx, "lead ", |cx| {
+                span.set(
+                    TextSpan::new(cx, "span", |_| {}).pointer_events(PointerEvents::Auto).entity(),
+                );
+            });
+            for class in CLASSES {
+                label = label.toggle_class(class, current.map(move |current| *current == class));
+            }
+            let mut backend = windowed(cx);
+            let mut surface = skia_safe::surfaces::raster_n32_premul((400, 200)).unwrap();
+            let mut dirty = skia_safe::surfaces::raster_n32_premul((400, 200)).unwrap();
+
+            for class in CLASSES {
+                current.set(class);
+                layout_frame(&mut backend);
+                assert!(backend.draw(Entity::root(), &mut surface, &mut dirty));
+
+                // The span's background is painted behind its text.
+                let pixels = surface.peek_pixels().unwrap();
+                let painted = (0..200)
+                    .flat_map(|y| (0..400).map(move |x| (x, y)))
+                    .filter(|&at| pixels.get_color(at) == skia_safe::Color::BLUE)
+                    .map(|(x, y)| BoundingBox { x: x as f32, y: y as f32, w: 1.0, h: 1.0 })
+                    .reduce(|a, b| a.union(&b))
+                    .expect("the span is painted");
+
+                let cx = &mut backend.0;
+                let bounds = cx.cache.get_bounds(span.get());
+                (cx.mouse.cursor_x, cx.mouse.cursor_y) = painted.center();
+                crate::systems::hover_system(cx, Entity::root());
+                let hit = cx.hovered == span.get();
+                let off = [
+                    bounds.x - painted.x,
+                    bounds.y - painted.y,
+                    bounds.right() - painted.right(),
+                    bounds.bottom() - painted.bottom(),
+                ];
+                if !hit || off.iter().any(|off| off.abs() > 1.0) {
+                    wrong.push(format!(
+                        "{class} at {scale}x: painted {painted:?}, bounds {bounds:?}, hit: {hit}"
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn a_displayed_span_behaves_like_a_hidden_one() {
+        let mut cx = Context::default();
+        let size = Signal::new(16.0f32);
+        let width = Signal::new(Units::Auto);
+        let mut label = |display| {
+            let span = std::cell::Cell::new(Entity::null());
+            let label = Label::rich(&mut cx, "lead", |cx| {
+                let handle = TextSpan::new(cx, "span", |_| {})
+                    .background_color(Color::rgb(255, 220, 0))
+                    .pointer_events(PointerEvents::Auto)
+                    .width(width)
+                    .display(display);
+                span.set(handle.entity());
+            })
+            .font_size(size)
+            .width(Auto)
+            .entity();
+            (label, span.get())
+        };
+        let control = label(Display::None);
+        let displayed = label(Display::Flex);
+        let mut backend = windowed(cx);
+        let mut surface = skia_safe::surfaces::raster_n32_premul((400, 200)).unwrap();
+        let mut dirty = skia_safe::surfaces::raster_n32_premul((400, 200)).unwrap();
+
+        // The first build, a change that rebuilds the paragraphs, and one that only lays out again.
+        for frame in ["first frame", "font size change", "width change"] {
+            match frame {
+                "font size change" => size.set(10.0),
+                "width change" => width.set(Pixels(80.0)),
+                _ => {}
+            }
+            layout_frame(&mut backend);
+            assert!(backend.draw(Entity::root(), &mut surface, &mut dirty));
+
+            let cx = &mut backend.0;
+            let mut wrong = Vec::new();
+            for (name, (label, span)) in [("hidden", control), ("displayed", displayed)] {
+                let range = cx.style.text_range.get(span).cloned();
+                let bounds = cx.cache.get_bounds(span);
+                let text = text_bounds(cx, label, 4..8);
+                (cx.mouse.cursor_x, cx.mouse.cursor_y) = text.center();
+                crate::systems::hover_system(cx, Entity::root());
+                let hit = if cx.hovered == span { "the span" } else { "not the span" };
+                if range != Some(4..8) || bounds != text || cx.hovered != span {
+                    wrong.push(format!(
+                        "{name} span: range {range:?}, bounds {bounds:?}, text {text:?}, hits {hit}"
+                    ));
+                }
+            }
+
+            let [control, displayed] = [control, displayed].map(|(label, _)| label);
+            let (above, below) = (cx.cache.get_bounds(control), cx.cache.get_bounds(displayed));
+            if (above.w, above.h) != (below.w, below.h) {
+                wrong.push(format!("label bounds {above:?} and {below:?}"));
+            }
+            let pixels = surface.peek_pixels().unwrap();
+            let rows = text_bounds(cx, control, 0..8).h.ceil() as i32;
+            let differing = (0..rows)
+                .flat_map(|y| (0..400).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    pixels.get_color((x, y + above.y as i32))
+                        != pixels.get_color((x, y + below.y as i32))
+                })
+                .count();
+            if differing > 0 {
+                wrong.push(format!("{differing} pixels differ between the labels"));
+            }
+            assert!(wrong.is_empty(), "{frame}: {wrong:#?}");
         }
     }
 
