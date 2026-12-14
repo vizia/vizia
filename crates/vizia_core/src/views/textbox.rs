@@ -314,7 +314,8 @@ where
                     display_text = textbox.display_text_from_real();
                 });
                 let cx = handle.context();
-                push_editor_text_and_rebuild(entity, cx, &display_text);
+                let align = push_editor_text_and_rebuild(entity, cx, &display_text);
+                handle.modify(|textbox| textbox.last_align.set(Some(align)));
             });
         })
     }
@@ -1213,7 +1214,8 @@ where
                 display_text = textbox.display_text_from_real();
             });
             let cx = handle.context();
-            push_editor_text_and_rebuild(entity, cx, &display_text);
+            let align = push_editor_text_and_rebuild(entity, cx, &display_text);
+            handle.modify(|textbox| textbox.last_align.set(Some(align)));
         })
     }
 
@@ -1239,7 +1241,8 @@ where
 
             if changed {
                 let cx = handle.context();
-                push_editor_text_and_rebuild(entity, cx, &display_text);
+                let align = push_editor_text_and_rebuild(entity, cx, &display_text);
+                handle.modify(|textbox| textbox.last_align.set(Some(align)));
             }
         })
     }
@@ -1289,7 +1292,11 @@ fn byte_to_grapheme_index(text: &str, byte_offset: usize) -> usize {
 /// text) and unconditionally rebuilds the entity's shaped-glyph cache. Used from contexts
 /// (initial construction, value/placeholder/mask-visibility changes) where only a `Context`
 /// (not an `EventContext`, nor a `Textbox`'s cached-generation state) is available.
-fn push_editor_text_and_rebuild(entity: Entity, cx: &mut Context, display: &str) {
+fn push_editor_text_and_rebuild(
+    entity: Entity,
+    cx: &mut Context,
+    display: &str,
+) -> parley::Alignment {
     if let Some(mut driver) = cx.text_context.editor_driver(entity) {
         let old_display = driver.editor.raw_text();
         if old_display != display {
@@ -1308,8 +1315,10 @@ fn push_editor_text_and_rebuild(entity: Entity, cx: &mut Context, display: &str)
     // `resolved_text_direction`/`resolve_text_align` read `style.text` to auto-detect RTL
     // content, so keep it mirrored here.
     cx.style.set_text(&cx.tree, entity, display.to_string());
+    let align = resolve_parley_alignment(&cx.style, entity);
 
     if let Some(mut driver) = cx.text_context.editor_driver(entity) {
+        driver.editor.set_alignment(align);
         let layout = driver.layout().clone();
         let text = driver.editor.raw_text().to_string();
         drop(driver);
@@ -1329,6 +1338,7 @@ fn push_editor_text_and_rebuild(entity: Entity, cx: &mut Context, display: &str)
     cx.style.needs_relayout(entity);
     cx.needs_redraw(entity);
     cx.style.needs_access_update(entity);
+    align
 }
 
 /// Converts a byte offset (relative to line start) into a character index
@@ -1572,6 +1582,28 @@ mod tests {
         EventManager::new().flush_events(&mut cx, |_| {});
         crate::systems::style_system(&mut cx);
         assert_eq!(cx.style.width.get(entity), Some(&Units::Pixels(10.0)));
+    }
+
+    #[test]
+    fn bound_direction_updates_editor_alignment_and_cached_alignment() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        let value = Signal::new("left".to_string());
+        let entity = Textbox::new(&mut cx, value).direction(Direction::Auto).entity();
+        crate::systems::binding_system(&mut cx);
+        cx.text_context.plain_editors.get_mut(entity).unwrap().set_width(Some(200.0));
+
+        value.set("\u{05d0}\u{05d1}".to_string());
+        crate::systems::binding_system(&mut cx);
+        let mut driver = cx.text_context.editor_driver(entity).unwrap();
+        assert!(driver.layout().lines().next().unwrap().metrics().offset > 100.0);
+        drop(driver);
+
+        cx.emit_to(entity, TextEvent::Clear);
+        cx.emit_to(entity, TextEvent::InsertText("left".into()));
+        EventManager::new().flush_events(&mut cx, |_| {});
+        let mut driver = cx.text_context.editor_driver(entity).unwrap();
+        assert!(driver.layout().lines().next().unwrap().metrics().offset.abs() < 0.01);
     }
 
     #[test]
