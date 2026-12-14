@@ -538,39 +538,6 @@ where
         start..end
     }
 
-    /// Computes the removed byte range (in `old`'s coordinates) between two versions of a
-    /// string that differ only by a single deletion (a common-prefix/common-suffix diff).
-    fn diff_removed_range(old: &str, new: &str) -> Range<usize> {
-        let max_common_prefix = old.len().min(new.len());
-        let mut prefix = 0;
-        while prefix < max_common_prefix && old.as_bytes()[prefix] == new.as_bytes()[prefix] {
-            prefix += 1;
-        }
-        while prefix > 0 && (!old.is_char_boundary(prefix) || !new.is_char_boundary(prefix)) {
-            prefix -= 1;
-        }
-
-        let old_rem_len = old.len() - prefix;
-        let new_rem_len = new.len() - prefix;
-        let max_common_suffix = old_rem_len.min(new_rem_len);
-        let mut suffix = 0;
-        while suffix < max_common_suffix
-            && old.as_bytes()[old.len() - 1 - suffix] == new.as_bytes()[new.len() - 1 - suffix]
-        {
-            suffix += 1;
-        }
-        while suffix > 0
-            && (!old.is_char_boundary(old.len() - suffix)
-                || !new.is_char_boundary(new.len() - suffix))
-        {
-            suffix -= 1;
-        }
-
-        let start = prefix;
-        let end = (old.len() - suffix).max(start);
-        start..end
-    }
-
     fn insert_text(&mut self, cx: &mut EventContext, txt: &str) {
         let entity = cx.current;
 
@@ -681,6 +648,7 @@ where
             .unwrap_or_default();
 
         let Some(mut driver) = cx.text_context.editor_driver(entity) else { return };
+        let old_selection = driver.editor.raw_selection().text_range();
         match movement {
             DeleteMovement::BackwardGrapheme => driver.backdelete(),
             DeleteMovement::BackwardWord => driver.backdelete_word(),
@@ -693,19 +661,29 @@ where
             DeleteMovement::ForwardGrapheme => driver.delete(),
             DeleteMovement::ForwardWord => driver.delete_word(),
         }
+        let removed_len = old_display.len() - driver.editor.raw_text().len();
+        let new_cursor = driver.editor.raw_selection().text_range().start;
         drop(driver);
 
-        let new_display = cx
-            .text_context
-            .plain_editors
-            .get(entity)
-            .map(|e| e.text().to_string())
-            .unwrap_or_default();
-
-        if old_display != new_display {
-            let removed_display_range = Self::diff_removed_range(&old_display, &new_display);
-            let removed_real_range =
-                Self::range_display_to_real(&old_display, &self.real_text, removed_display_range);
+        if removed_len != 0 {
+            let start = if !old_selection.is_empty() {
+                old_selection.start
+            } else {
+                match movement {
+                    DeleteMovement::BackwardGrapheme
+                    | DeleteMovement::BackwardWord
+                    | DeleteMovement::BackwardToLineStart => new_cursor,
+                    DeleteMovement::ForwardGrapheme | DeleteMovement::ForwardWord => {
+                        old_selection.start
+                    }
+                }
+            };
+            let removed_display_range = start..start + removed_len;
+            let removed_real_range = if old_display == self.real_text {
+                removed_display_range
+            } else {
+                Self::range_display_to_real(&old_display, &self.real_text, removed_display_range)
+            };
             if removed_real_range.start < removed_real_range.end {
                 self.real_text.replace_range(removed_real_range, "");
             }
@@ -1375,6 +1353,35 @@ mod tests {
             assert_eq!(shaped.get_line_number_at(text.len()), Some(1));
             assert_eq!(shaped.height(), lines[1].metrics().block_max_coord);
             assert!(shaped.height() > lines[0].metrics().block_max_coord);
+        }
+    }
+
+    #[test]
+    fn masked_deletion_uses_the_caret_and_selection() {
+        for (start, end, movement, expected) in [
+            (0, 0, DeleteMovement::ForwardGrapheme, "bc"),
+            (1, 1, DeleteMovement::BackwardGrapheme, "bc"),
+            (1, 2, DeleteMovement::ForwardGrapheme, "ac"),
+        ] {
+            let mut cx = Context::new();
+            cx.windows.insert(Entity::root(), Default::default());
+            let entity = Textbox::new(&mut cx, Signal::new("abc".to_string()))
+                .mask_char(Some('*'))
+                .entity();
+            crate::systems::binding_system(&mut cx);
+            cx.emit_to(entity, TextEvent::StartEdit);
+            EventManager::new().flush_events(&mut cx, |_| {});
+            cx.text_context.editor_driver(entity).unwrap().select_byte_range(start, end);
+            cx.emit_to(entity, TextEvent::DeleteText(movement));
+            EventManager::new().flush_events(&mut cx, |_| {});
+
+            let view = cx
+                .views
+                .get(&entity)
+                .unwrap()
+                .downcast_ref::<Textbox<Signal<String>, String>>()
+                .unwrap();
+            assert_eq!(view.real_text, expected);
         }
     }
 }
