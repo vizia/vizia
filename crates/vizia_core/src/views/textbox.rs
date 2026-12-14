@@ -132,6 +132,7 @@ pub struct Textbox<R, T> {
     can_paste: Signal<bool>,
     mask_visible: bool,
     real_text: String,
+    preedit_selection: Option<(usize, usize)>,
     caret_timer: Timer,
     text_overflow: Option<TextOverflow>,
     edited_since_focus: bool,
@@ -255,6 +256,7 @@ where
             can_paste,
             mask_visible: false,
             real_text: initial_text.clone(),
+            preedit_selection: None,
             caret_timer,
             text_overflow: None,
             edited_since_focus: false,
@@ -598,6 +600,14 @@ where
             cursor
         };
         if let Some(mut driver) = cx.text_context.editor_driver(entity) {
+            if !driver.editor.is_composing() {
+                let selection = driver.editor.raw_selection();
+                let text = driver.editor.raw_text();
+                self.preedit_selection = Some((
+                    byte_to_grapheme_index(text, selection.anchor().index()),
+                    byte_to_grapheme_index(text, selection.focus().index()),
+                ));
+            }
             driver.set_compose(&display, cursor);
         }
 
@@ -607,8 +617,20 @@ where
 
     fn clear_preedit(&mut self, cx: &mut EventContext) {
         let entity = cx.current;
+        let display = self.display_text_from_real();
         if let Some(mut driver) = cx.text_context.editor_driver(entity) {
-            driver.clear_compose();
+            if driver.editor.is_composing() {
+                driver.clear_compose();
+                if let Some((anchor, focus)) = self.preedit_selection.take() {
+                    driver.editor.set_text(&display);
+                    driver.select_byte_range(
+                        grapheme_index_to_byte(&display, anchor),
+                        grapheme_index_to_byte(&display, focus),
+                    );
+                }
+            } else {
+                self.preedit_selection = None;
+            }
         }
         self.show_placeholder.set(self.real_text.is_empty());
         if self.show_placeholder.get() {
@@ -1343,6 +1365,38 @@ mod tests {
         cx.emit_to(entity, TextEvent::ClearPreedit);
         EventManager::new().flush_events(&mut cx, |_| {});
         assert_eq!(cx.text_context.plain_editors.get(entity).unwrap().raw_text(), "");
+    }
+
+    #[test]
+    fn preedit_over_selection_restores_it_for_cancel_and_commit() {
+        for masked in [false, true] {
+            let mut cx = Context::new();
+            cx.windows.insert(Entity::root(), Default::default());
+            let entity = Textbox::new(&mut cx, Signal::new("a\u{e9}c".to_string()))
+                .mask_char(masked.then_some('*'))
+                .entity();
+            crate::systems::binding_system(&mut cx);
+            let end = if masked { 2 } else { 3 };
+            cx.text_context.editor_driver(entity).unwrap().select_byte_range(1, end);
+
+            for commit in [false, true] {
+                cx.emit_to(entity, TextEvent::UpdatePreedit("x".into(), Some((1, 1))));
+                cx.emit_to(entity, TextEvent::UpdatePreedit("xy".into(), Some((2, 2))));
+                cx.emit_to(entity, TextEvent::ClearPreedit);
+                EventManager::new().flush_events(&mut cx, |_| {});
+                let editor = cx.text_context.plain_editors.get(entity).unwrap();
+                assert_eq!(editor.raw_text(), if masked { "***" } else { "a\u{e9}c" });
+                assert_eq!(editor.raw_selection().text_range(), 1..end);
+                if commit {
+                    cx.emit_to(entity, TextEvent::InsertText("z".into()));
+                    EventManager::new().flush_events(&mut cx, |_| {});
+                    let view = cx.views.get(&entity).unwrap()
+                        .downcast_ref::<Textbox<Signal<String>, String>>().unwrap();
+                    assert_eq!(view.real_text, "azc");
+                    assert_eq!(cx.text_context.plain_editors.get(entity).unwrap().raw_text(), if masked { "***" } else { "azc" });
+                }
+            }
+        }
     }
 
     #[test]
