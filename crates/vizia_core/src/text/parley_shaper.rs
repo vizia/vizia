@@ -432,6 +432,11 @@ fn resolve_text_align(style: &Style, entity: Entity) -> TextAlign {
 }
 
 fn flip_for_rtl(align: TextAlign, is_rtl: bool) -> TextAlign {
+    let align = match align {
+        TextAlign::Start => TextAlign::Left,
+        TextAlign::End => TextAlign::Right,
+        other => other,
+    };
     if !is_rtl {
         return align;
     }
@@ -853,5 +858,21 @@ mod tests {
         assert!((measurements[1].0 - measurements[0].0 * 2.0).abs() < 0.1);
         assert!((measurements[0].1 - 40.0).abs() < 0.1);
         assert!((measurements[1].1 - 80.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn logical_alignment_resolves_for_both_directions() {
+        use crate::prelude::*;
+
+        for (direction, align, expected) in [
+            (Direction::LeftToRight, TextAlign::Start, parley::Alignment::Left),
+            (Direction::LeftToRight, TextAlign::End, parley::Alignment::Right),
+            (Direction::RightToLeft, TextAlign::Start, parley::Alignment::Right),
+            (Direction::RightToLeft, TextAlign::End, parley::Alignment::Left),
+        ] {
+            let mut cx = Context::default();
+            let entity = Label::new(&mut cx, "text").direction(direction).text_align(align).entity();
+            assert_eq!(super::resolve_parley_alignment(&cx.style, entity), expected);
+        }
     }
 }
