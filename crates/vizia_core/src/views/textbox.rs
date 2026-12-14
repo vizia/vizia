@@ -775,8 +775,16 @@ where
         if self.show_placeholder.get() {
             return;
         }
-        self.move_cursor(cx, TextMovement::LineStart, false);
-        self.move_cursor(cx, TextMovement::LineEnd, true);
+        let entity = cx.current;
+        let Some(mut driver) = cx.text_context.editor_driver(entity) else { return };
+        let text = driver.editor.raw_text();
+        let cursor = driver.editor.raw_selection().focus().index();
+        let start = text[..cursor].rfind('\n').map_or(0, |index| index + 1);
+        let end = text[cursor..].find('\n').map_or(text.len(), |index| cursor + index);
+        driver.select_byte_range(start, end);
+        drop(driver);
+        cx.needs_redraw();
+        cx.style.needs_access_update(entity);
     }
 
     /// These input coordinates should be physical coordinates, i.e. what the mouse events provide.
@@ -1340,6 +1348,33 @@ fn byte_offset_to_char_index(character_lengths: &[u8], byte_offset: usize) -> us
 mod tests {
     use super::*;
     use crate::events::EventManager;
+
+    #[test]
+    fn select_paragraph_includes_soft_wrapped_lines_only() {
+        let text = "first \u{e9} paragraph wraps across lines\nsecond paragraph also wraps\n";
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        let entity = Textbox::new_multiline(&mut cx, Signal::new(text.to_string()), true).entity();
+        crate::systems::binding_system(&mut cx);
+        let editor = cx.text_context.plain_editors.get_mut(entity).unwrap();
+        editor.set_width(Some(50.0));
+
+        for (cursor, expected) in [
+            (10, "first \u{e9} paragraph wraps across lines"),
+            (text.find("also").unwrap(), "second paragraph also wraps"),
+            (text.len(), ""),
+        ] {
+            let mut driver = cx.text_context.editor_driver(entity).unwrap();
+            assert!(driver.layout().len() > 3);
+            driver.select_byte_range(cursor, cursor);
+            drop(driver);
+            cx.emit_to(entity, TextEvent::SelectParagraph);
+            EventManager::new().flush_events(&mut cx, |_| {});
+            let editor = cx.text_context.plain_editors.get(entity).unwrap();
+            let range = editor.raw_selection().text_range();
+            assert_eq!(&editor.raw_text()[range], expected);
+        }
+    }
 
     #[test]
     fn masked_preedit_never_enters_editor_as_plaintext() {
