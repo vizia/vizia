@@ -192,6 +192,7 @@ mod tests {
                 }],
                 total_advance: 10.0,
             }],
+            backgrounds: Vec::new(),
             text: "A".to_string(),
             text_align: TextAlign::Left,
             max_lines: None,

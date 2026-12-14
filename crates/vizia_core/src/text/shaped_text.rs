@@ -88,6 +88,7 @@ pub(crate) struct PreShapedRun {
 pub struct PreShapedText {
     /// Styled, shaped runs in logical text order.
     pub(crate) runs: Vec<PreShapedRun>,
+    pub(crate) backgrounds: Vec<(Range<usize>, Paint)>,
     /// The full display text (UTF-8).
     pub(crate) text: String,
     /// Text alignment for line x-offset computation.
@@ -223,6 +224,9 @@ impl ShapedText {
 
         let mut result = Vec::new();
         selection.geometry_with(layout, |bbox, line_index| {
+            if line_index >= self.line_count() {
+                return;
+            }
             let cx = ((bbox.x0 + bbox.x1) * 0.5) as f32;
             let cy = ((bbox.y0 + bbox.y1) * 0.5) as f32;
             let is_rtl = ParleyCluster::from_point(layout, cx, cy)

@@ -480,6 +480,7 @@ struct PreShapedAccumulator {
     runs: Vec<PreShapedRun>,
     text: String,
     style_ranges: Vec<ParleyStyleRange>,
+    backgrounds: Vec<(std::ops::Range<usize>, Paint)>,
 }
 
 fn add_run(
@@ -499,6 +500,14 @@ fn add_run(
             acc.text.push_str(text.as_str());
             let byte_end = acc.text.len();
             style.text_range.insert(entity, byte_start..byte_end);
+            if style.text_span.get(entity).copied().unwrap_or_default()
+                && let Some(color) =
+                    style.background_color.get_resolved(entity, &style.custom_color_props)
+            {
+                let mut paint = Paint::default();
+                paint.set_color(color);
+                acc.backgrounds.push((byte_start..byte_end, paint));
+            }
 
             let layout_font_size = style
                 .font_size
@@ -615,6 +624,7 @@ pub(crate) fn pre_shaped_from_editor_layout(
 
     PreShapedText {
         runs,
+        backgrounds: Vec::new(),
         text: text.to_string(),
         text_align,
         max_lines: None,
@@ -659,8 +669,12 @@ pub fn build_pre_shaped_text(
     let text_align = resolve_text_align(style, entity);
     let max_lines = style.line_clamp.get(entity).map(|c| c.0 as usize);
 
-    let mut acc =
-        PreShapedAccumulator { runs: Vec::new(), text: String::new(), style_ranges: Vec::new() };
+    let mut acc = PreShapedAccumulator {
+        runs: Vec::new(),
+        text: String::new(),
+        style_ranges: Vec::new(),
+        backgrounds: Vec::new(),
+    };
 
     add_run(style, tree, entity, text_context, &mut acc);
 
@@ -675,7 +689,14 @@ pub fn build_pre_shaped_text(
     let parley_layout =
         build_parley_layout(entity, style, tree, &acc.text, &acc.style_ranges, text_context);
 
-    PreShapedText { runs: acc.runs, text: acc.text, text_align, max_lines, parley_layout }
+    PreShapedText {
+        runs: acc.runs,
+        backgrounds: acc.backgrounds,
+        text: acc.text,
+        text_align,
+        max_lines,
+        parley_layout,
+    }
 }
 
 #[cfg(test)]

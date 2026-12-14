@@ -2414,6 +2414,14 @@ impl DrawContext<'_> {
             let (base_x, base_y) = text_origin(self.style, self.current, bounds, shaped.height());
             let text_constraint_width = (bounds.width() - padding_left - padding_right).max(0.0);
 
+            for (range, paint) in &shaped.pre_shaped.backgrounds {
+                for text_box in shaped
+                    .get_rects_for_range_with_width(range.clone(), Some(text_constraint_width))
+                {
+                    canvas.draw_rect(text_box.rect.with_offset((base_x, base_y)), paint);
+                }
+            }
+
             let layout = &shaped.pre_shaped.parley_layout;
             let text_len = shaped.pre_shaped.text.len();
             let visible_line_count = shaped.line_count();
