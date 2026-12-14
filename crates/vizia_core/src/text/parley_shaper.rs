@@ -5,8 +5,8 @@
 
 use parley::{
     FontFamily, FontStyle as ParleyFontStyle, FontWeight as ParleyFontWeight,
-    FontWidth as ParleyFontWidth, Layout, LineHeight as ParleyLineHeight, PositionedLayoutItem,
-    StyleProperty, TextWrapMode,
+    FontVariations, FontWidth as ParleyFontWidth, Layout, LineHeight as ParleyLineHeight,
+    PositionedLayoutItem, StyleProperty, TextWrapMode,
 };
 use skia_safe::{
     BlendMode, Font, FontArguments, FontStyle, Paint, Typeface, font::Edging,
@@ -34,6 +34,7 @@ struct ParleyRunStyle {
     font_style: ParleyFontStyle,
     line_height: ParleyLineHeight,
     letter_spacing: f32,
+    font_variations: Vec<parley::FontVariation>,
     text_wrap_mode: TextWrapMode,
 }
 
@@ -126,6 +127,18 @@ fn parley_run_style(
     let font_style = parley_font_style(style.font_slant.get(entity).copied().unwrap_or_default());
     let line_height = parley_line_height(style, entity, font_size);
     let letter_spacing = parley_letter_spacing(style, entity);
+    let font_variations = style
+        .font_variation_settings
+        .get(entity)
+        .into_iter()
+        .flatten()
+        .map(|variation| {
+            parley::FontVariation::new(
+                parley::setting::Tag::from_bytes((*variation.0.axis).to_be_bytes()),
+                variation.0.value,
+            )
+        })
+        .collect();
     let text_wrap_mode = if style.text_wrap.get(entity).copied().unwrap_or(true) {
         TextWrapMode::Wrap
     } else {
@@ -140,6 +153,7 @@ fn parley_run_style(
         font_style,
         line_height,
         letter_spacing,
+        font_variations,
         text_wrap_mode,
     }
 }
@@ -174,6 +188,9 @@ fn build_parley_layout(
     builder.push_default(StyleProperty::FontStyle(run_style.font_style));
     builder.push_default(StyleProperty::LineHeight(run_style.line_height));
     builder.push_default(StyleProperty::LetterSpacing(run_style.letter_spacing));
+    builder.push_default(StyleProperty::FontVariations(FontVariations::from(
+        run_style.font_variations.as_slice(),
+    )));
     builder.push_default(StyleProperty::TextWrapMode(run_style.text_wrap_mode));
 
     for style_range in style_ranges {
@@ -189,6 +206,10 @@ fn build_parley_layout(
         builder.push(StyleProperty::LineHeight(run_style.line_height), style_range.range.clone());
         builder.push(
             StyleProperty::LetterSpacing(run_style.letter_spacing),
+            style_range.range.clone(),
+        );
+        builder.push(
+            StyleProperty::FontVariations(FontVariations::from(run_style.font_variations.as_slice())),
             style_range.range.clone(),
         );
         if let Some(text_wrap_mode) = style_range.text_wrap_mode {
@@ -269,6 +290,41 @@ fn typeface_for_font_data(
     Some(typeface)
 }
 
+fn font_for_run(
+    typeface: Typeface,
+    run: &parley::Run<'_, [u8; 4]>,
+    variations: &[parley::FontVariation],
+) -> Font {
+    use skia_safe::font_arguments::variation_position::Coordinate;
+
+    let synthesis = run.synthesis();
+    let mut coordinates: Vec<Coordinate> = synthesis
+        .variation_settings()
+        .iter()
+        .map(|(tag, value)| Coordinate {
+            axis: u32::from_be_bytes(tag.into_bytes()).into(),
+            value: *value,
+        })
+        .collect();
+    for variation in variations {
+        let axis = u32::from_be_bytes(variation.tag.to_bytes()).into();
+        coordinates.retain(|coordinate| coordinate.axis != axis);
+        coordinates.push(Coordinate { axis, value: variation.value });
+    }
+
+    let typeface = if coordinates.is_empty() {
+        typeface
+    } else {
+        let args = FontArguments::new()
+            .set_variation_design_position(VariationPosition { coordinates: &coordinates });
+        typeface.clone_with_arguments(&args).unwrap_or_else(|| {
+            log::warn!("Failed to apply variable-font coordinates to the drawing typeface");
+            typeface
+        })
+    };
+    Font::new(typeface, run.font_size())
+}
+
 fn shape_run_with_parley(
     text_context: &mut TextContext,
     run_text: &str,
@@ -292,6 +348,9 @@ fn shape_run_with_parley(
     builder.push_default(StyleProperty::FontStyle(run_style.font_style));
     builder.push_default(StyleProperty::LineHeight(run_style.line_height));
     builder.push_default(StyleProperty::LetterSpacing(run_style.letter_spacing));
+    builder.push_default(StyleProperty::FontVariations(FontVariations::from(
+        run_style.font_variations.as_slice(),
+    )));
     builder.push_default(StyleProperty::TextWrapMode(run_style.text_wrap_mode));
 
     let mut layout: Layout<[u8; 4]> = builder.build(run_text);
@@ -305,7 +364,7 @@ fn shape_run_with_parley(
             if let PositionedLayoutItem::GlyphRun(glyph_run) = item {
                 let run = glyph_run.run();
                 let font = typeface_for_font_data(text_context, run.font())
-                    .map(|typeface| Font::new(typeface, run.font_size()))
+                    .map(|typeface| font_for_run(typeface, run, &run_style.font_variations))
                     .unwrap_or_else(|| fallback_font.clone());
 
                 let mut glyphs = Vec::new();
@@ -575,6 +634,16 @@ pub(crate) fn pre_shaped_from_editor_layout(
 
     let fallback_font = resolve_font(style, tree, entity, &mut text_context.font_collection);
     let paint = build_run_paint(style, entity);
+    let run_style = parley_run_style(
+        style,
+        tree,
+        entity,
+        style
+            .font_size
+            .get_resolved(entity, &style.custom_font_size_props)
+            .and_then(|size| size.0.to_px())
+            .unwrap_or(16.0),
+    );
 
     let mut runs: Vec<PreShapedRun> = Vec::new();
     let mut running_x = 0.0f32;
@@ -584,7 +653,7 @@ pub(crate) fn pre_shaped_from_editor_layout(
             if let PositionedLayoutItem::GlyphRun(glyph_run) = item {
                 let run = glyph_run.run();
                 let font = typeface_for_font_data(text_context, run.font())
-                    .map(|typeface| Font::new(typeface, run.font_size()))
+                    .map(|typeface| font_for_run(typeface, run, &run_style.font_variations))
                     .unwrap_or_else(|| fallback_font.clone());
 
                 let mut glyphs = Vec::new();
@@ -648,6 +717,9 @@ pub(crate) fn apply_editor_style(
     styles.insert(StyleProperty::FontStyle(run_style.font_style));
     styles.insert(StyleProperty::LineHeight(run_style.line_height));
     styles.insert(StyleProperty::LetterSpacing(run_style.letter_spacing));
+    styles.insert(StyleProperty::FontVariations(FontVariations::List(
+        run_style.font_variations.into(),
+    )));
     styles.insert(StyleProperty::TextWrapMode(run_style.text_wrap_mode));
 }
 
@@ -979,5 +1051,70 @@ mod tests {
         let run = &shaped.line_runs[0][0];
         assert!(run.decoration_lines.contains(TextDecorationLine::Overline));
         assert_eq!(run.decoration_style, TextDecorationStyle::Wavy);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn variable_font_coordinates_reach_label_and_editor_typefaces() {
+        use crate::prelude::*;
+
+        let Some(windows) = std::env::var_os("WINDIR") else { return };
+        let path = std::path::PathBuf::from(windows).join("Fonts").join("bahnschrift.ttf");
+        let Ok(font_data) = std::fs::read(path) else { return };
+        let typeface = FontMgr::default()
+            .new_from_data(skia_safe::Data::new_copy(&font_data), None)
+            .unwrap();
+        let weight_axis = skia_safe::FourByteTag::from(('w', 'g', 'h', 't'));
+        if typeface.family_name() != "Bahnschrift"
+            || !typeface
+                .variation_design_parameters()
+                .unwrap_or_default()
+                .iter()
+                .any(|axis| axis.tag == weight_axis && axis.min <= 650.0 && axis.max >= 650.0)
+        {
+            return;
+        }
+
+        let mut cx = Context::default();
+        cx.load_font_mem(&font_data);
+        cx.add_stylesheet(
+            ".variable { font-family: \"Bahnschrift\"; font-variation-settings: \"wght\" 650; }",
+        )
+        .unwrap();
+        let label = Label::new(&mut cx, "Variable").class("variable").entity();
+        let textbox = Textbox::new(&mut cx, Signal::new("Variable".to_string()))
+            .class("variable")
+            .entity();
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        let pre = super::build_pre_shaped_text(label, &mut cx.style, &cx.tree, &mut cx.text_context);
+
+        let check = |pre: &crate::text::shaped_text::PreShapedText| {
+            let run = pre.parley_layout.lines().next().unwrap().runs().next().unwrap();
+            assert!(run.normalized_coords().iter().any(|&coord| coord != 0));
+            let coordinates = pre.runs[0].font.typeface().variation_design_position().unwrap();
+            let weight = coordinates.iter().find(|coordinate| coordinate.axis == weight_axis).unwrap();
+            assert_eq!(weight.value, 650.0);
+        };
+        check(&pre);
+
+        let mut editor = PlainEditor::new(16.0);
+        super::apply_editor_style(textbox, &cx.style, &cx.tree, &mut editor);
+        editor.set_text("Variable");
+        let mut driver = editor.driver(
+            &mut cx.text_context.parley_font_context,
+            &mut cx.text_context.parley_layout_context,
+        );
+        let layout = driver.layout().clone();
+        drop(driver);
+        let editor_pre = super::pre_shaped_from_editor_layout(
+            textbox,
+            &cx.style,
+            &cx.tree,
+            "Variable",
+            &layout,
+            &mut cx.text_context,
+        );
+        check(&editor_pre);
     }
 }
