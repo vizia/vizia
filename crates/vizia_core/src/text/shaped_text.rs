@@ -52,8 +52,12 @@ pub(crate) struct PreGlyph {
     pub glyph_id: GlyphId,
     /// Absolute byte offset of this glyph's cluster in the full text.
     pub cluster_byte: usize,
+    /// Origin of the glyph's cluster within the run.
+    pub cluster_x: f32,
     /// X position as set by the shaper (relative to the start of the style run).
     pub x: f32,
+    /// Y offset from the line baseline.
+    pub y: f32,
 }
 
 /// Style properties stored per pre-shaped run (needed for rendering).

@@ -210,6 +210,27 @@ struct ShapedFontRun {
     total_advance: f32,
 }
 
+fn append_cluster_glyphs(
+    result: &mut Vec<PreGlyph>,
+    cluster_byte: usize,
+    cluster_x: f32,
+    glyphs: impl Iterator<Item = parley::Glyph>,
+) {
+    let mut pen_x = cluster_x;
+    for glyph in glyphs {
+        if let Ok(glyph_id) = u16::try_from(glyph.id) {
+            result.push(PreGlyph {
+                glyph_id,
+                cluster_byte,
+                cluster_x,
+                x: pen_x + glyph.x,
+                y: glyph.y,
+            });
+        }
+        pen_x += glyph.advance;
+    }
+}
+
 /// Resolves (and caches) a Skia [`Typeface`] built directly from the raw font bytes that
 /// Parley/fontique selected for a shaped run. Building the typeface from the exact same
 /// data (rather than re-resolving a typeface from the CSS family list via Skia's own font
@@ -291,19 +312,12 @@ fn shape_run_with_parley(
                 for cluster in run.visual_clusters() {
                     let cluster_range = cluster.text_range();
                     let cluster_byte = byte_start + cluster_range.start;
-                    let cluster_x = running_x;
-                    for glyph in cluster.glyphs() {
-                        // Skia glyph IDs are u16; skip unrepresentable ids to avoid truncation.
-                        if glyph.id > u16::MAX as u32 {
-                            continue;
-                        }
-
-                        glyphs.push(PreGlyph {
-                            glyph_id: glyph.id as u16,
-                            cluster_byte,
-                            x: cluster_x + glyph.x,
-                        });
-                    }
+                    append_cluster_glyphs(
+                        &mut glyphs,
+                        cluster_byte,
+                        running_x,
+                        cluster.glyphs(),
+                    );
 
                     running_x += cluster.advance();
                 }
@@ -576,19 +590,12 @@ pub(crate) fn pre_shaped_from_editor_layout(
                 for cluster in run.visual_clusters() {
                     let cluster_range = cluster.text_range();
                     let cluster_byte = cluster_range.start;
-                    let cluster_x = running_x;
-                    for glyph in cluster.glyphs() {
-                        // Skia glyph IDs are u16; skip unrepresentable ids to avoid truncation.
-                        if glyph.id > u16::MAX as u32 {
-                            continue;
-                        }
-
-                        glyphs.push(PreGlyph {
-                            glyph_id: glyph.id as u16,
-                            cluster_byte,
-                            x: cluster_x + glyph.x,
-                        });
-                    }
+                    append_cluster_glyphs(
+                        &mut glyphs,
+                        cluster_byte,
+                        running_x,
+                        cluster.glyphs(),
+                    );
 
                     running_x += cluster.advance();
                 }
@@ -921,5 +928,18 @@ mod tests {
             let bounds = cx.cache.get_bounds(span.get());
             assert!((bounds.x - (10.0 + raw.x() + offset)).abs() < 0.01);
         }
+    }
+
+    #[test]
+    fn multi_glyph_clusters_keep_advances_and_offsets() {
+        let glyphs = [
+            parley::Glyph { id: 1, x: 1.0, y: -2.0, advance: 5.0, ..Default::default() },
+            parley::Glyph { id: 2, x: -1.0, y: 3.0, advance: 2.0, ..Default::default() },
+        ];
+        let mut result = Vec::new();
+        super::append_cluster_glyphs(&mut result, 4, 10.0, glyphs.into_iter());
+        assert_eq!((result[0].x, result[0].y), (11.0, -2.0));
+        assert_eq!((result[1].x, result[1].y), (14.0, 3.0));
+        assert_eq!((result[0].cluster_x, result[1].cluster_x), (10.0, 10.0));
     }
 }

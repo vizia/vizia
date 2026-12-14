@@ -1,4 +1,4 @@
-use skia_safe::{Paint, TextBlob, TextBlobBuilder};
+use skia_safe::{Paint, Point, TextBlob, TextBlobBuilder};
 use crate::text::shaped_text::{PreShapedRun, PreShapedText};
 pub(super) use crate::text::shaped_text::compute_line_x_offset;
 
@@ -47,15 +47,15 @@ pub(super) fn build_line_runs(
             continue;
         }
 
-        let x_origin = line_glyphs.iter().map(|g| g.x).fold(f32::INFINITY, f32::min);
+        let x_origin = line_glyphs.iter().map(|g| g.cluster_x).fold(f32::INFINITY, f32::min);
 
         let n = line_glyphs.len();
         let mut builder = TextBlobBuilder::new();
-        let (glyph_ids, x_positions) = builder.alloc_run_pos_h(&pre_run.font, n, baseline_y, None);
+        let (glyph_ids, positions) = builder.alloc_run_pos(&pre_run.font, n, None);
 
         for (i, g) in line_glyphs.iter().enumerate() {
             glyph_ids[i] = g.glyph_id;
-            x_positions[i] = g.x - x_origin;
+            positions[i] = Point::new(g.x - x_origin, baseline_y + g.y);
         }
 
         let Some(blob) = builder.make() else { continue };
@@ -86,7 +86,7 @@ pub(super) fn build_run_cluster_advances(pre_run: &PreShapedRun) -> RunClusterAd
     }
 
     let mut raw: Vec<(usize, f32)> =
-        pre_run.glyphs.iter().map(|glyph| (glyph.cluster_byte, glyph.x)).collect();
+        pre_run.glyphs.iter().map(|glyph| (glyph.cluster_byte, glyph.cluster_x)).collect();
     raw.sort_unstable_by(|a, b| {
         a.0.cmp(&b.0).then_with(|| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
     });
@@ -155,4 +155,52 @@ fn compute_slice_advance(
         .partition_point(|cluster_byte| *cluster_byte < overlap_end);
 
     run_cluster_advances.prefix_advances[end_idx] - run_cluster_advances.prefix_advances[start_idx]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text::shaped_text::{PreGlyph, RunPaint};
+    use skia_safe::{Font, FontMgr, FontStyle};
+    use vizia_style::TextAlign;
+
+    #[test]
+    fn blob_preserves_vertical_glyph_offset() {
+        let typeface = FontMgr::default()
+            .match_family_style_character("", FontStyle::normal(), &[], 'A' as i32)
+            .unwrap();
+        let font = Font::new(typeface, 16.0);
+        let glyph_id = font.unichar_to_glyph('A' as i32);
+        assert_ne!(glyph_id, 0);
+        let paint = RunPaint {
+            fill: Paint::default(),
+            underline: false,
+            strikethrough: false,
+            decoration_paint: Paint::default(),
+        };
+        let mut pre = PreShapedText {
+            runs: vec![PreShapedRun {
+                font,
+                paint,
+                byte_range: 0..1,
+                glyphs: vec![PreGlyph {
+                    glyph_id,
+                    cluster_byte: 0,
+                    cluster_x: 0.0,
+                    x: 0.0,
+                    y: 0.0,
+                }],
+                total_advance: 10.0,
+            }],
+            text: "A".to_string(),
+            text_align: TextAlign::Left,
+            max_lines: None,
+            parley_layout: Default::default(),
+        };
+        let advances = vec![build_run_cluster_advances(&pre.runs[0])];
+        let baseline_top = build_line_runs(&pre, &advances, 0, 1, 20.0, 0.0)[0].blob.bounds().top;
+        pre.runs[0].glyphs[0].y = -5.0;
+        let shifted_top = build_line_runs(&pre, &advances, 0, 1, 20.0, 0.0)[0].blob.bounds().top;
+        assert!((shifted_top - (baseline_top - 5.0)).abs() < 0.01);
+    }
 }
