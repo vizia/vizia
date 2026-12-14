@@ -1482,6 +1482,28 @@ mod tests {
         crate::systems::style_system(&mut cx);
         assert_eq!(cx.style.width.get(entity), Some(&Units::Pixels(10.0)));
     }
+
+    #[test]
+    fn accessible_text_runs_include_trailing_whitespace() {
+        for text in ["hello ", "a \n", "a \r\n"] {
+            let mut cx = Context::new();
+            cx.windows.insert(Entity::root(), Default::default());
+            Textbox::new_multiline(&mut cx, Signal::new(text.to_string()), true);
+            crate::systems::binding_system(&mut cx);
+
+            let update = crate::systems::initial_accessibility_system(&mut cx);
+            let lines: Vec<_> =
+                update.nodes.iter().filter(|(_, node)| node.role() == Role::TextRun).collect();
+            assert!(!lines.is_empty());
+            assert_eq!(lines.iter().map(|(_, node)| node.value().unwrap()).collect::<String>(), text);
+            for (_, node) in lines {
+                let value = node.value().unwrap();
+                let lengths = node.character_lengths();
+                assert_eq!(lengths.iter().map(|&len| len as usize).sum::<usize>(), value.len());
+                assert_eq!(lengths.len(), value.graphemes(true).count());
+            }
+        }
+    }
 }
 
 impl<R, T> View for Textbox<R, T>
@@ -1548,8 +1570,18 @@ where
 
                 let line_slice_full =
                     text.get(line_start..line_end_including_newline).unwrap_or("");
-                let trimmed_len = line_slice_full.trim_end().len();
-                let glyph_end = (line_start + trimmed_len).min(text_len);
+                let mut newline_len = 0;
+                if matches!(break_reason, BreakReason::Explicit) {
+                    for run in parley_line.runs() {
+                        for cluster in run.clusters() {
+                            let range = cluster.text_range();
+                            if cluster.is_hard_line_break() && range.end == line_end_including_newline {
+                                newline_len = range.len();
+                            }
+                        }
+                    }
+                }
+                let glyph_end = line_start + line_slice_full.len() - newline_len;
 
                 let mut line_node = AccessNode::new_from_parent(node_id, line_number);
                 line_node.set_role(Role::TextRun);
@@ -1614,10 +1646,8 @@ where
                 }
                 let line_text = text.get(line_start..line_end).unwrap_or("").to_owned();
 
-                if matches!(break_reason, BreakReason::Explicit)
-                    && line_end_including_newline <= text_len
-                {
-                    character_lengths.push(1);
+                if newline_len != 0 {
+                    character_lengths.push(newline_len as u8);
                     character_positions.push(line_metrics.advance);
                     character_widths.push(0.0);
                 }
