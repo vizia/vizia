@@ -10,7 +10,7 @@
 use std::ops::Range;
 
 use parley::{
-    Affinity, BreakReason, Cluster as ParleyCluster, editing::Cursor as ParleyCursor,
+    Affinity, Cluster as ParleyCluster, editing::Cursor as ParleyCursor,
     editing::Selection as ParleySelection,
 };
 use skia_safe::{Font, GlyphId, Paint, Rect};
@@ -240,10 +240,6 @@ fn perform_layout(pre: &mut PreShapedText, constraint_width: f32) -> LayoutResul
         return LayoutResult { line_ranges: Vec::new(), height };
     }
 
-    if pre.runs.is_empty() {
-        return LayoutResult { line_ranges: Vec::new(), height: 0.0 };
-    }
-
     let layout = &mut pre.parley_layout;
     layout.break_all_lines(Some(constraint_width.max(0.0)));
 
@@ -256,12 +252,7 @@ fn perform_layout(pre: &mut PreShapedText, constraint_width: f32) -> LayoutResul
         text_range.start = text_range.start.min(text_len);
         text_range.end = text_range.end.min(text_len);
 
-        let break_reason = line.break_reason();
-        let explicit_break = matches!(break_reason, BreakReason::Explicit);
         if text_range.start > text_range.end {
-            continue;
-        }
-        if text_range.start == text_range.end && !explicit_break {
             continue;
         }
 

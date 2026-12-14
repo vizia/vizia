@@ -1359,6 +1359,24 @@ mod tests {
         EventManager::new().flush_events(&mut cx, |_| {});
         assert_eq!(cx.text_context.plain_editors.get(entity).unwrap().raw_text(), "");
     }
+
+    #[test]
+    fn trailing_newline_contributes_an_empty_line_to_height() {
+        for text in ["a\n", "\n"] {
+            let mut cx = Context::new();
+            cx.windows.insert(Entity::root(), Default::default());
+            let entity = Textbox::new_multiline(&mut cx, Signal::new(text.to_string()), true).entity();
+            crate::systems::binding_system(&mut cx);
+
+            let shaped = cx.text_context.text_shaped.get(entity).unwrap();
+            let lines: Vec<_> = shaped.pre_shaped.parley_layout.lines().collect();
+            assert_eq!(lines.len(), 2);
+            assert_eq!(shaped.line_count(), 2);
+            assert_eq!(shaped.get_line_number_at(text.len()), Some(1));
+            assert_eq!(shaped.height(), lines[1].metrics().block_max_coord);
+            assert!(shaped.height() > lines[0].metrics().block_max_coord);
+        }
+    }
 }
 
 impl<R, T> View for Textbox<R, T>
