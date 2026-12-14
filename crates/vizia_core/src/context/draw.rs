@@ -2569,44 +2569,41 @@ impl DrawContext<'_> {
                             );
                         }
                     }
-                    if let Some(ellipsis) = ellipsis {
-                        canvas.restore();
-                        canvas.save();
-                        canvas.clip_rect(
-                            Rect::new(base_x, -1.0e7, base_x + ellipsis.width, 1.0e7),
-                            ClipOp::Intersect,
-                            false,
+                }
+                if let Some(ellipsis) = ellipsis {
+                    canvas.restore();
+                    canvas.save();
+                    canvas.clip_rect(
+                        Rect::new(base_x, -1.0e7, base_x + ellipsis.width, 1.0e7),
+                        ClipOp::Intersect,
+                        false,
+                    );
+                    let baseline_delta = line.metrics().baseline - shaped.ellipsis_baseline;
+                    for run in &shaped.ellipsis_runs {
+                        let x_start = base_x + ellipsis.marker_x + run.x_offset;
+                        canvas.draw_text_blob(
+                            &run.blob,
+                            skia_safe::Point::new(x_start, base_y + baseline_delta),
+                            &run.paint,
                         );
-                        let baseline_delta = line.metrics().baseline - shaped.ellipsis_baseline;
-                        for run in &shaped.ellipsis_runs {
-                            let x_start = base_x + ellipsis.marker_x + run.x_offset;
-                            canvas.draw_text_blob(
-                                &run.blob,
-                                skia_safe::Point::new(
+                        for (flag, y) in [
+                            (TextDecorationLine::Underline, line.metrics().baseline + line.metrics().descent * 0.3),
+                            (TextDecorationLine::Overline, line.metrics().baseline - line.metrics().ascent),
+                            (TextDecorationLine::Strikethrough, line.metrics().baseline - line.metrics().ascent * 0.4),
+                        ] {
+                            if run.decoration_lines.contains(flag) {
+                                draw_text_decoration(
+                                    canvas,
                                     x_start,
-                                    base_y + baseline_delta,
-                                ),
-                                &run.paint,
-                            );
-                            for (flag, y) in [
-                                (TextDecorationLine::Underline, line.metrics().baseline + line.metrics().descent * 0.3),
-                                (TextDecorationLine::Overline, line.metrics().baseline - line.metrics().ascent),
-                                (TextDecorationLine::Strikethrough, line.metrics().baseline - line.metrics().ascent * 0.4),
-                            ] {
-                                if run.decoration_lines.contains(flag) {
-                                    draw_text_decoration(
-                                        canvas,
-                                        x_start,
-                                        x_start + run.run_advance,
-                                        base_y + y,
-                                        &run.decoration_paint,
-                                        run.decoration_style,
-                                    );
-                                }
+                                    x_start + run.run_advance,
+                                    base_y + y,
+                                    &run.decoration_paint,
+                                    run.decoration_style,
+                                );
                             }
                         }
-                        canvas.restore();
                     }
+                    canvas.restore();
                 }
             }
             return;
