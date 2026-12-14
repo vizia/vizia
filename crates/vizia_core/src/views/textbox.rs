@@ -344,10 +344,6 @@ where
         masked
     }
 
-    fn sync_display_text(&self, cx: &mut EventContext) {
-        self.resync_display_text(cx);
-    }
-
     /// Rebuilds the entity's shaped-glyph cache (`cx.text_context.text_shaped`) from its
     /// `PlainEditor`, but only if the editor's layout generation has changed since the last
     /// rebuild. Marks relayout/redraw/accessibility dirty when a rebuild actually occurs.
