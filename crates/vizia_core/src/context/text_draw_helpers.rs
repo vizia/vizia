@@ -1,7 +1,6 @@
 use skia_safe::{Paint, TextBlob, TextBlobBuilder};
-use vizia_style::TextAlign;
-
 use crate::text::shaped_text::{PreShapedRun, PreShapedText};
+pub(super) use crate::text::shaped_text::compute_line_x_offset;
 
 #[derive(Clone)]
 pub(super) struct DrawTextRun {
@@ -18,18 +17,6 @@ pub(super) struct DrawTextRun {
 pub(super) struct RunClusterAdvances {
     cluster_bytes: Vec<usize>,
     prefix_advances: Vec<f32>,
-}
-
-pub(super) fn compute_line_x_offset(
-    align: TextAlign,
-    line_width: f32,
-    constraint_width: f32,
-) -> f32 {
-    match align {
-        TextAlign::Right => (constraint_width - line_width).max(0.0),
-        TextAlign::Center => ((constraint_width - line_width) * 0.5).max(0.0),
-        _ => 0.0,
-    }
 }
 
 pub(super) fn build_line_runs(

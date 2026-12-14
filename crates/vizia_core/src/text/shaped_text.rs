@@ -16,6 +16,18 @@ use parley::{
 use skia_safe::{Font, GlyphId, Paint, Rect};
 use vizia_style::TextAlign;
 
+pub(crate) fn compute_line_x_offset(
+    align: TextAlign,
+    line_width: f32,
+    constraint_width: f32,
+) -> f32 {
+    match align {
+        TextAlign::Right => (constraint_width - line_width).max(0.0),
+        TextAlign::Center => ((constraint_width - line_width) * 0.5).max(0.0),
+        _ => 0.0,
+    }
+}
+
 // ─── Public API types ─────────────────────────────────────────────────────────
 // These mirror the return types from `skia_safe::textlayout::Paragraph` so that
 // existing call-sites in `textbox.rs` and `movement.rs` can be ported with
@@ -181,6 +193,14 @@ impl ShapedText {
     /// Bounding rectangles for the text in a byte range.
     /// Mirrors `Paragraph::get_rects_for_range`.
     pub fn get_rects_for_range(&self, range: Range<usize>) -> Vec<TextBox> {
+        self.get_rects_for_range_with_width(range, None)
+    }
+
+    pub(crate) fn get_rects_for_range_with_width(
+        &self,
+        range: Range<usize>,
+        constraint_width: Option<f32>,
+    ) -> Vec<TextBox> {
         if range.is_empty() {
             return Vec::new();
         }
@@ -198,15 +218,28 @@ impl ShapedText {
         let selection = ParleySelection::new(anchor, focus);
 
         let mut result = Vec::new();
-        selection.geometry_with(layout, |bbox, _line_index| {
+        selection.geometry_with(layout, |bbox, line_index| {
             let cx = ((bbox.x0 + bbox.x1) * 0.5) as f32;
             let cy = ((bbox.y0 + bbox.y1) * 0.5) as f32;
             let is_rtl = ParleyCluster::from_point(layout, cx, cy)
                 .map(|(cluster, _)| cluster.is_rtl())
                 .unwrap_or(false);
 
+            let offset = constraint_width
+                .and_then(|width| {
+                    layout.get(line_index).map(|line| {
+                        compute_line_x_offset(self.pre_shaped.text_align, line.metrics().advance, width)
+                            - line.metrics().offset
+                    })
+                })
+                .unwrap_or(0.0);
             result.push(TextBox {
-                rect: Rect::new(bbox.x0 as f32, bbox.y0 as f32, bbox.x1 as f32, bbox.y1 as f32),
+                rect: Rect::new(
+                    bbox.x0 as f32 + offset,
+                    bbox.y0 as f32,
+                    bbox.x1 as f32 + offset,
+                    bbox.y1 as f32,
+                ),
                 is_rtl,
             });
         });

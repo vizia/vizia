@@ -875,4 +875,51 @@ mod tests {
             assert_eq!(super::resolve_parley_alignment(&cx.style, entity), expected);
         }
     }
+
+    #[test]
+    fn span_bounds_follow_line_alignment() {
+        use crate::prelude::*;
+
+        for (align, lead) in [
+            (TextAlign::Center, "lead "),
+            (TextAlign::Right, "lead "),
+            (TextAlign::Center, "lead\n"),
+            (TextAlign::Right, "lead\n"),
+        ] {
+            let mut cx = Context::default();
+            let span = std::cell::Cell::new(Entity::null());
+            let label = Label::rich(&mut cx, lead, |cx| {
+                span.set(TextSpan::new(cx, "span", |_| {}).entity());
+            })
+            .text_align(align)
+            .entity();
+            crate::systems::binding_system(&mut cx);
+            crate::systems::style_system(&mut cx);
+            let pre = super::build_pre_shaped_text(
+                label,
+                &mut cx.style,
+                &cx.tree,
+                &mut cx.text_context,
+            );
+            let range = cx.style.text_range.get(span.get()).unwrap().clone();
+            let mut shaped = crate::text::shaped_text::ShapedText::new(pre);
+            shaped.layout(200.0);
+            let line_index = shaped.get_line_number_at(range.start).unwrap();
+            let raw = shaped.get_rects_for_range(range)[0].rect;
+            let advance =
+                shaped.pre_shaped.parley_layout.get(line_index).unwrap().metrics().advance;
+            let offset = crate::text::shaped_text::compute_line_x_offset(align, advance, 200.0);
+            cx.cache.set_bounds(label, BoundingBox { x: 10.0, y: 0.0, w: 200.0, h: 40.0 });
+            crate::systems::text::layout_span(
+                &mut cx.style,
+                &mut cx.cache,
+                &cx.tree,
+                label,
+                &shaped,
+                (10.0, 0.0),
+            );
+            let bounds = cx.cache.get_bounds(span.get());
+            assert!((bounds.x - (10.0 + raw.x() + offset)).abs() < 0.01);
+        }
+    }
 }

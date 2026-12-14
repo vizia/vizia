@@ -184,10 +184,31 @@ pub fn layout_span(
     shaped: &ShapedText,
     origin: (f32, f32),
 ) -> BoundingBox {
+    let bounds = cache.get_bounds(entity);
+    let padding = |value: Option<&Units>| match value {
+        Some(Units::Pixels(value)) => style.logical_to_physical(*value),
+        _ => 0.0,
+    };
+    let width = (bounds.width()
+        - padding(style.padding_left.get(entity))
+        - padding(style.padding_right.get(entity)))
+        .max(0.0);
+    layout_span_with_width(style, cache, tree, entity, shaped, origin, width)
+}
+
+fn layout_span_with_width(
+    style: &mut Style,
+    cache: &mut CachedData,
+    tree: &Tree<Entity>,
+    entity: Entity,
+    shaped: &ShapedText,
+    origin: (f32, f32),
+    width: f32,
+) -> BoundingBox {
     let mut bounds = BoundingBox::default();
     if style.text_span.get(entity).copied().unwrap_or_default() {
         if let Some(range) = style.text_range.get(entity) {
-            let rects = shaped.get_rects_for_range(range.clone());
+            let rects = shaped.get_rects_for_range_with_width(range.clone(), Some(width));
 
             let min_x = rects.iter().fold(1000000.0f32, |min, item| min.min(item.rect.x()));
             let min_y = rects.iter().fold(1000000.0f32, |min, item| min.min(item.rect.y()));
@@ -200,7 +221,7 @@ pub fn layout_span(
 
     let iter = LayoutChildIterator::new(tree, entity);
     for child in iter {
-        let child_bounds = layout_span(style, cache, tree, child, shaped, origin);
+        let child_bounds = layout_span_with_width(style, cache, tree, child, shaped, origin, width);
         if bounds.width() == 0.0 && bounds.height() == 0.0 {
             bounds = child_bounds;
         } else {
