@@ -135,13 +135,12 @@ pub struct Textbox<R, T> {
     real_text: String,
     preedit_selection: Option<(usize, usize)>,
     caret_timer: Timer,
-    text_overflow: Option<TextOverflow>,
     edited_since_focus: bool,
     edited_once: bool,
     /// Generation of the entity's `PlainEditor` layout last reflected in
     /// `cx.text_context.text_shaped`. Used to avoid rebuilding the shaped-glyph
     /// cache when nothing has actually changed.
-    last_generation: Cell<Generation>,
+    last_generation: Cell<Option<Generation>>,
     /// Last width (in physical pixels) applied to the `PlainEditor` via `set_width`.
     last_width: Cell<Option<f32>>,
     /// Last scale factor applied to the `PlainEditor` via `set_scale`.
@@ -259,10 +258,9 @@ where
             real_text: initial_text.clone(),
             preedit_selection: None,
             caret_timer,
-            text_overflow: None,
             edited_since_focus: false,
             edited_once: false,
-            last_generation: Cell::new(Generation::default()),
+            last_generation: Cell::new(None),
             last_width: Cell::new(None),
             last_scale: Cell::new(1.0),
             last_align: Cell::new(None),
@@ -309,13 +307,15 @@ where
                 let txt = text.to_string_local(&handle);
                 let entity = handle.entity();
                 let mut display_text = String::new();
+                let mut display_overflow = false;
                 let mut handle = handle.modify(|textbox| {
                     textbox.real_text = txt.clone();
                     textbox.show_placeholder.set_if_changed(txt.is_empty());
                     display_text = textbox.display_text_from_real();
+                    display_overflow = !textbox.edit;
                 });
                 let cx = handle.context();
-                let align = push_editor_text_and_rebuild(entity, cx, &display_text);
+                let align = push_editor_text_and_rebuild(entity, cx, &display_text, display_overflow);
                 handle.modify(|textbox| textbox.last_align.set(Some(align)));
             });
         })
@@ -387,7 +387,7 @@ where
         // compared against a stale, not-yet-bumped generation and incorrectly skipped.
         let layout = driver.layout().clone();
         let generation = driver.editor.generation();
-        if generation == self.last_generation.get() {
+        if Some(generation) == self.last_generation.get() {
             return;
         }
         let text = driver.editor.raw_text().to_string();
@@ -400,11 +400,12 @@ where
             &text,
             &layout,
             &mut cx.text_context,
+            !self.edit,
         );
         let mut shaped = ShapedText::new(pre_shaped);
         shaped.layout(width);
         cx.text_context.text_shaped.insert(entity, shaped);
-        self.last_generation.set(generation);
+        self.last_generation.set(Some(generation));
 
         cx.style.needs_relayout(entity);
         cx.needs_redraw();
@@ -1212,12 +1213,14 @@ where
             let entity = handle.entity();
             let new_mask = mask.get().into();
             let mut display_text = String::new();
+            let mut display_overflow = false;
             handle = handle.modify(|textbox| {
                 textbox.mask_char.set_if_changed(new_mask);
                 display_text = textbox.display_text_from_real();
+                display_overflow = !textbox.edit;
             });
             let cx = handle.context();
-            let align = push_editor_text_and_rebuild(entity, cx, &display_text);
+            let align = push_editor_text_and_rebuild(entity, cx, &display_text, display_overflow);
             handle.modify(|textbox| textbox.last_align.set(Some(align)));
         })
     }
@@ -1232,19 +1235,21 @@ where
             let entity = handle.entity();
             let new_visible = visible.get().into();
             let mut display_text = String::new();
+            let mut display_overflow = false;
             let mut changed = false;
 
             handle = handle.modify(|textbox| {
                 if textbox.mask_visible != new_visible {
                     textbox.mask_visible = new_visible;
                     display_text = textbox.display_text_from_real();
+                    display_overflow = !textbox.edit;
                     changed = true;
                 }
             });
 
             if changed {
                 let cx = handle.context();
-                let align = push_editor_text_and_rebuild(entity, cx, &display_text);
+                let align = push_editor_text_and_rebuild(entity, cx, &display_text, display_overflow);
                 handle.modify(|textbox| textbox.last_align.set(Some(align)));
             }
         })
@@ -1299,6 +1304,7 @@ fn push_editor_text_and_rebuild(
     entity: Entity,
     cx: &mut Context,
     display: &str,
+    display_overflow: bool,
 ) -> parley::Alignment {
     if let Some(mut driver) = cx.text_context.editor_driver(entity) {
         let old_display = driver.editor.raw_text();
@@ -1332,6 +1338,7 @@ fn push_editor_text_and_rebuild(
             &text,
             &layout,
             &mut cx.text_context,
+            display_overflow,
         );
         let mut shaped = ShapedText::new(pre_shaped);
         shaped.layout(f32::MAX);
@@ -1705,6 +1712,81 @@ mod tests {
             .map(|line| line.text_range())
             .collect();
         assert_eq!(after, painted);
+    }
+
+    #[test]
+    fn textbox_overflow_is_restored_after_editing() {
+        for wrapped in [false, true] {
+            let mut cx = Context::new();
+            cx.windows.insert(Entity::root(), Default::default());
+            let value = Signal::new("one two three four five six seven".to_string());
+            let textbox = if wrapped {
+                Textbox::new_multiline(&mut cx, value, true)
+            } else {
+                Textbox::new(&mut cx, value)
+            };
+            let textbox = textbox.width(Pixels(70.0)).height(Pixels(40.0))
+                .read_only(!wrapped)
+                .text_overflow(TextOverflow::Ellipsis);
+            let entity = if wrapped { textbox.line_clamp(LineClamp(1)) } else { textbox }.entity();
+            crate::systems::binding_system(&mut cx);
+            let mut backend = crate::backend::BackendContext::new(cx);
+            backend.set_window_size(Entity::root(), 200.0, 100.0);
+            backend.process_style_updates();
+            backend.process_visual_updates();
+            let shaped = backend.0.text_context.text_shaped.get(entity).unwrap();
+            assert!(shaped.line_ellipsis[0].is_some());
+            assert_eq!(shaped.line_count(), 1);
+
+            backend.0.emit_to(entity, TextEvent::StartEdit);
+            EventManager::new().flush_events(&mut backend.0, |_| {});
+            let shaped = backend.0.text_context.text_shaped.get(entity).unwrap();
+            assert!(shaped.pre_shaped.ellipsis_layout.is_none());
+            assert_eq!(shaped.pre_shaped.max_lines, None);
+
+            backend.0.emit_to(entity, TextEvent::EndEdit);
+            EventManager::new().flush_events(&mut backend.0, |_| {});
+            let shaped = backend.0.text_context.text_shaped.get(entity).unwrap();
+            assert!(shaped.line_ellipsis[0].is_some());
+            assert_eq!(shaped.line_count(), 1);
+        }
+    }
+
+    #[test]
+    fn textbox_ellipsis_tracks_stylesheet_changes() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        cx.add_stylesheet(".ellipsis { text-overflow: ellipsis; }").unwrap();
+        let ellipsis = Signal::new(false);
+        let entity = Textbox::new(&mut cx, Signal::new("one two three four five".to_string()))
+            .width(Pixels(70.0))
+            .height(Pixels(40.0))
+            .toggle_class("ellipsis", ellipsis)
+            .entity();
+        crate::systems::binding_system(&mut cx);
+        let mut backend = crate::backend::BackendContext::new(cx);
+        backend.set_window_size(Entity::root(), 200.0, 100.0);
+        backend.process_style_updates();
+        backend.process_visual_updates();
+        assert!(backend.0.text_context.text_shaped.get(entity).unwrap().line_ellipsis[0].is_none());
+
+        ellipsis.set(true);
+        crate::systems::binding_system(&mut backend.0);
+        backend.process_style_updates();
+        backend.process_visual_updates();
+        EventManager::new().flush_events(&mut backend.0, |_| {});
+        backend.process_visual_updates();
+        assert!(backend.0.text_context.text_shaped.get(entity).unwrap().line_ellipsis[0].is_some());
+
+        backend.0.emit_to(entity, TextEvent::StartEdit);
+        EventManager::new().flush_events(&mut backend.0, |_| {});
+        backend.0.emit_to(entity, TextEvent::EndEdit);
+        EventManager::new().flush_events(&mut backend.0, |_| {});
+        let shaped = backend.0.text_context.text_shaped.get(entity).unwrap();
+        let textbox = backend.0.views.get(&entity).unwrap()
+            .downcast_ref::<Textbox<Signal<String>, String>>().unwrap();
+        assert!(shaped.line_ellipsis[0].is_some(), "edit={}, overflow={:?}, has_marker={}",
+            textbox.edit, backend.0.style.text_overflow.get(entity), shaped.pre_shaped.ellipsis_layout.is_some());
     }
 
     #[test]
@@ -2363,9 +2445,6 @@ where
                     self.reset_caret_timer(cx);
                     self.reset_ime_position(cx);
 
-                    self.text_overflow = cx.style.text_overflow.get_inline(cx.current).copied();
-                    cx.style.text_overflow.remove(cx.current);
-
                     let text = self.value.get_value(cx);
                     let text = text.to_string_local(cx);
                     self.real_text = text.clone();
@@ -2411,17 +2490,12 @@ where
 
             TextEvent::EndEdit => {
                 self.edit = false;
+                self.last_generation.set(None);
                 cx.release();
                 cx.stop_timer(self.caret_timer);
 
                 let text = self.clone_text(cx);
                 self.show_placeholder.set(text.is_empty());
-
-                if let Some(text_overflow) = self.text_overflow {
-                    cx.style.text_overflow.insert(cx.current, text_overflow);
-                } else {
-                    cx.style.text_overflow.remove(cx.current);
-                }
 
                 if self.edited_since_focus {
                     cx.set_valid(self.is_text_valid(&text));

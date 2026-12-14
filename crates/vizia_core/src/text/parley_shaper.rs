@@ -547,6 +547,7 @@ pub(crate) fn pre_shaped_from_editor_layout(
     text: &str,
     layout: &Layout<[u8; 4]>,
     text_context: &mut TextContext,
+    display_overflow: bool,
 ) -> PreShapedText {
     let text_align = resolve_text_align(style, entity);
 
@@ -563,21 +564,45 @@ pub(crate) fn pre_shaped_from_editor_layout(
             .unwrap_or(16.0),
     );
 
+    let mut typefaces = collect_typefaces(layout, text_context);
+    let ellipsis_layout = display_overflow
+        .then(|| build_ellipsis_layout(entity, style, tree, text_context, &mut typefaces))
+        .flatten();
     PreShapedText {
         render_styles: vec![RenderStyle {
             paint,
             variations: run_style.font_variations,
             fallback_font,
         }],
-        typefaces: collect_typefaces(layout, text_context),
+        typefaces,
         backgrounds: Vec::new(),
         text: text.to_string(),
         text_align,
-        max_lines: None,
-        ellipsis_layout: None,
+        max_lines: display_overflow
+            .then(|| style.line_clamp.get(entity).map(|c| c.0 as usize))
+            .flatten(),
+        ellipsis_layout,
         is_rtl: resolved_text_direction(style, entity) == crate::style::Direction::RightToLeft,
         parley_layout: layout.clone(),
     }
+}
+
+fn build_ellipsis_layout(
+    entity: Entity,
+    style: &Style,
+    tree: &Tree<Entity>,
+    text_context: &mut TextContext,
+    typefaces: &mut std::collections::HashMap<(u64, u32), Typeface>,
+) -> Option<Layout<[u8; 4]>> {
+    if style.text_overflow.get(entity).copied().unwrap_or_default()
+        != crate::prelude::TextOverflow::Ellipsis
+    {
+        return None;
+    }
+    let mut layout = build_parley_layout(entity, style, tree, "\u{2026}", &[], text_context);
+    layout.break_all_lines(None);
+    typefaces.extend(collect_typefaces(&layout, text_context));
+    Some(layout)
 }
 
 /// Populate a `PlainEditor`'s style set from an entity's resolved CSS style.
@@ -650,16 +675,8 @@ pub fn build_pre_shaped_text(
     let parley_layout =
         build_parley_layout(entity, style, tree, &acc.text, &acc.style_ranges, text_context);
     let mut typefaces = collect_typefaces(&parley_layout, text_context);
-    let ellipsis_layout = if style.text_overflow.get(entity).copied().unwrap_or_default()
-        == crate::prelude::TextOverflow::Ellipsis
-    {
-        let mut layout = build_parley_layout(entity, style, tree, "\u{2026}", &[], text_context);
-        layout.break_all_lines(None);
-        typefaces.extend(collect_typefaces(&layout, text_context));
-        Some(layout)
-    } else {
-        None
-    };
+    let ellipsis_layout =
+        build_ellipsis_layout(entity, style, tree, text_context, &mut typefaces);
 
     PreShapedText {
         render_styles: acc.render_styles,
@@ -1264,6 +1281,7 @@ mod tests {
             "Variable",
             &layout,
             &mut cx.text_context,
+            true,
         );
         check(&editor_pre);
     }
