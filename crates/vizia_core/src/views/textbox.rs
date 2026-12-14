@@ -486,42 +486,17 @@ where
 
         if let Some(mut driver) = cx.text_context.editor_driver(entity) {
             let sel = driver.editor.raw_selection();
-            let anchor_g = Self::byte_to_grapheme_index(&old_display, sel.anchor().index());
-            let focus_g = Self::byte_to_grapheme_index(&old_display, sel.focus().index());
+            let anchor_g = byte_to_grapheme_index(&old_display, sel.anchor().index());
+            let focus_g = byte_to_grapheme_index(&old_display, sel.focus().index());
             driver.editor.set_text(&new_display);
-            let anchor_b = Self::grapheme_index_to_byte(&new_display, anchor_g);
-            let focus_b = Self::grapheme_index_to_byte(&new_display, focus_g);
+            let anchor_b = grapheme_index_to_byte(&new_display, anchor_g);
+            let focus_b = grapheme_index_to_byte(&new_display, focus_g);
             driver.select_byte_range(anchor_b, focus_b);
         }
 
         cx.style.needs_access_update(entity);
         self.rebuild_shaped_cache(cx);
 
-    }
-
-    fn grapheme_index_to_byte(text: &str, idx: usize) -> usize {
-        if idx == 0 {
-            return 0;
-        }
-
-        for (i, (byte, _)) in text.grapheme_indices(true).enumerate() {
-            if i == idx {
-                return byte;
-            }
-        }
-
-        text.len()
-    }
-
-    fn byte_to_grapheme_index(text: &str, byte_offset: usize) -> usize {
-        let mut idx = 0;
-        for (byte, _) in text.grapheme_indices(true) {
-            if byte >= byte_offset {
-                break;
-            }
-            idx += 1;
-        }
-        idx
     }
 
     /// Converts a byte range expressed in display-text coordinates into the equivalent
@@ -531,10 +506,10 @@ where
         real_text: &str,
         range: Range<usize>,
     ) -> Range<usize> {
-        let start_g = Self::byte_to_grapheme_index(display_text, range.start);
-        let end_g = Self::byte_to_grapheme_index(display_text, range.end);
-        let start = Self::grapheme_index_to_byte(real_text, start_g);
-        let end = Self::grapheme_index_to_byte(real_text, end_g);
+        let start_g = byte_to_grapheme_index(display_text, range.start);
+        let end_g = byte_to_grapheme_index(display_text, range.end);
+        let start = grapheme_index_to_byte(real_text, start_g);
+        let end = grapheme_index_to_byte(real_text, end_g);
         start..end
     }
 
@@ -573,8 +548,8 @@ where
 
         if !self.mask_visible && self.mask_char.get().is_some() {
             let display = self.mask_str(&self.real_text);
-            let caret_grapheme = Self::byte_to_grapheme_index(&self.real_text, real_caret);
-            let caret = Self::grapheme_index_to_byte(&display, caret_grapheme);
+            let caret_grapheme = byte_to_grapheme_index(&self.real_text, real_caret);
+            let caret = grapheme_index_to_byte(&display, caret_grapheme);
             if let Some(mut driver) = cx.text_context.editor_driver(entity) {
                 driver.editor.set_text(&display);
                 driver.select_byte_range(caret, caret);
@@ -612,8 +587,8 @@ where
         let cursor = if !self.mask_visible && self.mask_char.get().is_some() {
             cursor.map(|(start, end)| {
                 let map = |offset| {
-                    let grapheme = Self::byte_to_grapheme_index(preedit_txt, offset);
-                    Self::grapheme_index_to_byte(&display, grapheme)
+                    let grapheme = byte_to_grapheme_index(preedit_txt, offset);
+                    grapheme_index_to_byte(&display, grapheme)
                 };
                 (map(start), map(end))
             })
@@ -1270,14 +1245,30 @@ where
     }
 }
 
+fn grapheme_index_to_byte(text: &str, idx: usize) -> usize {
+    text.grapheme_indices(true).nth(idx).map(|(byte, _)| byte).unwrap_or(text.len())
+}
+
+fn byte_to_grapheme_index(text: &str, byte_offset: usize) -> usize {
+    text.grapheme_indices(true).take_while(|(byte, _)| *byte < byte_offset).count()
+}
+
 /// Pushes `display` into `entity`'s `PlainEditor` (if it differs from the editor's current
 /// text) and unconditionally rebuilds the entity's shaped-glyph cache. Used from contexts
 /// (initial construction, value/placeholder/mask-visibility changes) where only a `Context`
 /// (not an `EventContext`, nor a `Textbox`'s cached-generation state) is available.
 fn push_editor_text_and_rebuild(entity: Entity, cx: &mut Context, display: &str) {
-    if let Some(editor) = cx.text_context.plain_editors.get_mut(entity) {
-        if editor.raw_text() != display {
-            editor.set_text(display);
+    if let Some(mut driver) = cx.text_context.editor_driver(entity) {
+        let old_display = driver.editor.raw_text();
+        if old_display != display {
+            let selection = driver.editor.raw_selection();
+            let anchor = byte_to_grapheme_index(old_display, selection.anchor().index());
+            let focus = byte_to_grapheme_index(old_display, selection.focus().index());
+            driver.editor.set_text(display);
+            driver.select_byte_range(
+                grapheme_index_to_byte(display, anchor),
+                grapheme_index_to_byte(display, focus),
+            );
         }
     }
 
@@ -1443,6 +1434,30 @@ mod tests {
         cx.emit_to(entity, TextEvent::ClearPreedit);
         EventManager::new().flush_events(&mut cx, |_| {});
         assert_eq!(cx.text_context.plain_editors.get(entity).unwrap().raw_text(), "hint");
+    }
+
+    #[test]
+    fn bound_mask_change_preserves_grapheme_selection() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        let mask = Signal::new(None::<char>);
+        let entity = Textbox::new(&mut cx, Signal::new("\u{e9}xy".to_string()))
+            .mask_char(mask)
+            .entity();
+        crate::systems::binding_system(&mut cx);
+        cx.text_context.editor_driver(entity).unwrap().select_byte_range(2, 3);
+
+        mask.set(Some('*'));
+        crate::systems::binding_system(&mut cx);
+        let editor = cx.text_context.plain_editors.get(entity).unwrap();
+        assert_eq!(editor.raw_text(), "***");
+        assert_eq!(editor.raw_selection().text_range(), 1..2);
+
+        mask.set(None);
+        crate::systems::binding_system(&mut cx);
+        let editor = cx.text_context.plain_editors.get(entity).unwrap();
+        assert_eq!(editor.raw_text(), "\u{e9}xy");
+        assert_eq!(editor.raw_selection().text_range(), 2..3);
     }
 }
 
