@@ -634,6 +634,9 @@ where
             driver.clear_compose();
         }
         self.show_placeholder.set(self.real_text.is_empty());
+        if self.show_placeholder.get() {
+            self.resync_display_text(cx);
+        }
         cx.style.needs_access_update(entity);
         self.rebuild_shaped_cache(cx);
     }
@@ -698,6 +701,9 @@ where
         }
 
         self.show_placeholder.set(self.real_text.is_empty());
+        if self.show_placeholder.get() {
+            self.resync_display_text(cx);
+        }
         cx.style.needs_access_update(entity);
         self.rebuild_shaped_cache(cx);
     }
@@ -1415,6 +1421,28 @@ mod tests {
         let editor = cx.text_context.plain_editors.get(entity).unwrap();
         assert_eq!(editor.raw_text(), "*");
         assert_eq!(editor.raw_selection().text_range(), 1..1);
+    }
+
+    #[test]
+    fn placeholder_returns_after_deletion_and_cancelled_preedit() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        let entity = Textbox::new(&mut cx, Signal::new("x".to_string()))
+            .placeholder("hint")
+            .entity();
+        crate::systems::binding_system(&mut cx);
+        cx.emit_to(entity, TextEvent::StartEdit);
+        EventManager::new().flush_events(&mut cx, |_| {});
+        cx.text_context.editor_driver(entity).unwrap().select_byte_range(1, 1);
+        cx.emit_to(entity, TextEvent::DeleteText(DeleteMovement::BackwardGrapheme));
+        EventManager::new().flush_events(&mut cx, |_| {});
+        assert_eq!(cx.text_context.plain_editors.get(entity).unwrap().raw_text(), "hint");
+
+        cx.emit_to(entity, TextEvent::UpdatePreedit("x".into(), Some((1, 1))));
+        EventManager::new().flush_events(&mut cx, |_| {});
+        cx.emit_to(entity, TextEvent::ClearPreedit);
+        EventManager::new().flush_events(&mut cx, |_| {});
+        assert_eq!(cx.text_context.plain_editors.get(entity).unwrap().raw_text(), "hint");
     }
 }
 
