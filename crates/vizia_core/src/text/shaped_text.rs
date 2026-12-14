@@ -234,8 +234,16 @@ impl ShapedText {
             let offset = constraint_width
                 .and_then(|width| {
                     layout.get(line_index).map(|line| {
-                        compute_line_x_offset(self.pre_shaped.text_align, line.metrics().advance, width)
-                            - line.metrics().offset
+                        let target_offset = if self.pre_shaped.text_align == TextAlign::Justify {
+                            line.metrics().offset
+                        } else {
+                            compute_line_x_offset(
+                                self.pre_shaped.text_align,
+                                line.metrics().advance,
+                                width,
+                            )
+                        };
+                        target_offset - line.metrics().offset
                     })
                 })
                 .unwrap_or(0.0);
@@ -281,6 +289,9 @@ fn perform_layout(pre: &mut PreShapedText, constraint_width: f32) -> LayoutResul
 
     let layout = &mut pre.parley_layout;
     layout.break_all_lines(Some(constraint_width.max(0.0)));
+    if pre.text_align == TextAlign::Justify {
+        layout.align(parley::Alignment::Justify, parley::AlignmentOptions::default());
+    }
 
     let text_len = pre.text.len();
     let mut line_ranges: Vec<LineByteRange> = Vec::new();

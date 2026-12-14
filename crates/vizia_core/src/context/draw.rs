@@ -2518,11 +2518,15 @@ impl DrawContext<'_> {
                     continue;
                 }
 
-                let line_x_offset = compute_line_x_offset(
-                    shaped.pre_shaped.text_align,
-                    line.metrics().advance,
-                    text_constraint_width,
-                );
+                let line_x_offset = if shaped.pre_shaped.text_align == TextAlign::Justify {
+                    line.metrics().offset
+                } else {
+                    compute_line_x_offset(
+                        shaped.pre_shaped.text_align,
+                        line.metrics().advance,
+                        text_constraint_width,
+                    )
+                };
                 let Some(line_runs) = shaped.line_runs.get(line_index) else { continue };
                 for run in line_runs {
                     canvas.draw_text_blob(

@@ -455,6 +455,7 @@ pub(crate) fn resolve_parley_alignment(style: &Style, entity: Entity) -> parley:
     match resolve_text_align(style, entity) {
         TextAlign::Right => parley::Alignment::Right,
         TextAlign::Center => parley::Alignment::Center,
+        TextAlign::Justify => parley::Alignment::Justify,
         _ => parley::Alignment::Left,
     }
 }
@@ -917,6 +918,56 @@ mod tests {
         let red = runs.iter().position(|run| run.paint.color() == skia_safe::Color::RED).unwrap();
         assert!(runs[blue].x_offset < runs[red].x_offset);
         assert!(blue < red);
+    }
+
+    #[test]
+    fn justified_lines_use_adjusted_glyph_positions() {
+        use crate::prelude::*;
+
+        let mut cx = Context::default();
+        let text = "one two three four five six seven";
+        let left = Label::new(&mut cx, text).text_align(TextAlign::Left).entity();
+        let justified = Label::new(&mut cx, text).text_align(TextAlign::Justify).entity();
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        assert_eq!(super::resolve_parley_alignment(&cx.style, justified), parley::Alignment::Justify);
+
+        let layout = |cx: &mut Context, entity| {
+            let pre = super::build_pre_shaped_text(
+                entity,
+                &mut cx.style,
+                &cx.tree,
+                &mut cx.text_context,
+            );
+            let mut shaped = crate::text::shaped_text::ShapedText::new(pre);
+            shaped.layout(100.0);
+            shaped
+        };
+        let left = layout(&mut cx, left);
+        let mut justified = layout(&mut cx, justified);
+        assert!(justified.line_count() > 1);
+        let line = justified.pre_shaped.parley_layout.lines().next().unwrap();
+        assert_eq!(line.text_range(), left.pre_shaped.parley_layout.lines().next().unwrap().text_range());
+        let end = |shaped: &crate::text::shaped_text::ShapedText| {
+            let runs = &shaped.line_runs[0];
+            let last = runs.last().unwrap();
+            last.x_offset + last.run_advance
+        };
+        assert!(end(&justified) > end(&left) + 1.0);
+        let range = line.text_range();
+        let rects = justified.get_rects_for_range(range);
+        let right = rects.iter().map(|rect| rect.rect.right()).fold(0.0, f32::max);
+        assert!((right - end(&justified)).abs() < 1.0);
+        let last = justified.line_count() - 1;
+        let last_advance = |shaped: &crate::text::shaped_text::ShapedText| {
+            let run = shaped.line_runs[last].last().unwrap();
+            run.x_offset + run.run_advance
+        };
+        assert!((last_advance(&justified) - last_advance(&left)).abs() < 0.01);
+        let original_end = end(&justified);
+        justified.layout(70.0);
+        justified.layout(100.0);
+        assert!((end(&justified) - original_end).abs() < 0.01);
     }
 
     #[test]
