@@ -105,6 +105,8 @@ pub enum TextEvent {
     ToggleCaret,
 }
 
+pub(crate) struct TextboxStyleChanged;
+
 /// The `Textbox` view provides an input control for editing a value as a string.
 ///
 /// The textbox takes a lens to some value, which must be a type which can convert to and from a `String`,
@@ -1504,6 +1506,37 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn editor_rebuilds_after_style_change_without_geometry_change() {
+            let mut cx = Context::new();
+            cx.windows.insert(Entity::root(), Default::default());
+            cx.add_stylesheet(".large { font-size: 32px; }").unwrap();
+            let large = Signal::new(false);
+            let entity = Textbox::new(&mut cx, Signal::new("text".to_string()))
+                .width(Pixels(200.0))
+                .height(Pixels(40.0))
+                .toggle_class("large", large)
+                .entity();
+            crate::systems::binding_system(&mut cx);
+            crate::systems::style_system(&mut cx);
+            crate::systems::text_system(&mut cx);
+            EventManager::new().flush_events(&mut cx, |_| {});
+
+            large.set(true);
+            crate::systems::binding_system(&mut cx);
+            crate::systems::style_system(&mut cx);
+            crate::systems::text_system(&mut cx);
+            EventManager::new().flush_events(&mut cx, |_| {});
+
+            let mut driver = cx.text_context.editor_driver(entity).unwrap();
+            let layout = driver.layout();
+            let run = layout.lines().next().unwrap().runs().next().unwrap();
+            assert_eq!(run.font_size(), 32.0);
+            drop(driver);
+            let shaped = cx.text_context.text_shaped.get(entity).unwrap();
+            assert_eq!(shaped.pre_shaped.runs[0].font.size(), 32.0);
+    }
 }
 
 impl<R, T> View for Textbox<R, T>
@@ -2031,6 +2064,8 @@ where
 
             _ => {}
         });
+
+        event.map(|_: &TextboxStyleChanged, _| self.sync_editor_layout(cx));
 
         // Textbox Events
         event.map(|text_event, _| match text_event {

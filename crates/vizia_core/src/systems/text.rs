@@ -27,13 +27,8 @@ pub(crate) fn text_system(cx: &mut Context) {
         // auto-detect RTL content; it must still take the `PlainEditor` path below rather than
         // the generic label-shaping path, so check `plain_editors` first.
         if cx.text_context.plain_editors.contains(entity) {
-            // Entities driven by a `PlainEditor` (e.g. `Textbox`) have their glyph runs/layout
-            // rebuilt from `WindowEvent::GeometryChanged` (see `Textbox::sync_editor_layout`),
-            // which only fires when the entity's actual bounds change. An inherited-style change
-            // that only affects paint (e.g. `color` flipping with a light/dark theme) doesn't
-            // change geometry, so that path never runs and the cached glyph run keeps its stale
-            // paint. Refresh just the paint here (fill/decoration color, underline/strikethrough)
-            // without touching the cached glyphs/layout.
+            // Refresh paint immediately; the view also needs to reapply layout styles even when
+            // its bounds have not changed.
             if let Some(shaped) = cx.text_context.text_shaped.get_mut(entity) {
                 let paint = build_run_paint(&cx.style, entity);
                 for run in shaped.pre_shaped.runs.iter_mut() {
@@ -41,6 +36,7 @@ pub(crate) fn text_system(cx: &mut Context) {
                 }
                 cx.needs_redraw(entity);
             }
+            cx.emit_to(entity, crate::views::TextboxStyleChanged);
         } else if cx.style.text.contains(entity) {
             if cx.style.has_own_box(entity) {
                 let pre_shaped =
