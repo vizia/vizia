@@ -567,12 +567,20 @@ where
         let real_range = Self::range_display_to_real(&old_display, &self.real_text, sel_range);
         let clamped = self.clamp_insert_text(txt, real_range.clone());
 
+        let real_caret = real_range.start + clamped.len();
         self.real_text.replace_range(real_range, &clamped);
         self.show_placeholder.set(self.real_text.is_empty());
 
-        let masked = self.mask_str(&clamped);
-        if let Some(mut driver) = cx.text_context.editor_driver(entity) {
-            driver.insert_or_replace_selection(&masked);
+        if !self.mask_visible && self.mask_char.get().is_some() {
+            let display = self.mask_str(&self.real_text);
+            let caret_grapheme = Self::byte_to_grapheme_index(&self.real_text, real_caret);
+            let caret = Self::grapheme_index_to_byte(&display, caret_grapheme);
+            if let Some(mut driver) = cx.text_context.editor_driver(entity) {
+                driver.editor.set_text(&display);
+                driver.select_byte_range(caret, caret);
+            }
+        } else if let Some(mut driver) = cx.text_context.editor_driver(entity) {
+            driver.insert_or_replace_selection(&clamped);
         }
 
         cx.style.needs_access_update(entity);
@@ -1383,6 +1391,30 @@ mod tests {
                 .unwrap();
             assert_eq!(view.real_text, expected);
         }
+    }
+
+    #[test]
+    fn masked_insertion_that_joins_a_grapheme_keeps_one_mask() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        let entity = Textbox::new(&mut cx, Signal::new("e".to_string()))
+            .mask_char(Some('*'))
+            .entity();
+        crate::systems::binding_system(&mut cx);
+        cx.text_context.editor_driver(entity).unwrap().select_byte_range(1, 1);
+        cx.emit_to(entity, TextEvent::InsertText("\u{301}".into()));
+        EventManager::new().flush_events(&mut cx, |_| {});
+
+        let view = cx
+            .views
+            .get(&entity)
+            .unwrap()
+            .downcast_ref::<Textbox<Signal<String>, String>>()
+            .unwrap();
+        assert_eq!(view.real_text, "e\u{301}");
+        let editor = cx.text_context.plain_editors.get(entity).unwrap();
+        assert_eq!(editor.raw_text(), "*");
+        assert_eq!(editor.raw_selection().text_range(), 1..1);
     }
 }
 
