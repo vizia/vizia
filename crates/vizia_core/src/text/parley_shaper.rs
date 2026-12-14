@@ -92,7 +92,7 @@ fn parley_line_height(style: &Style, entity: Entity, font_size: f32) -> ParleyLi
         Some(LineHeight::Number(n)) => ParleyLineHeight::FontSizeRelative(n),
         Some(LineHeight::Percentage(p)) => ParleyLineHeight::FontSizeRelative(p / 100.0),
         Some(LineHeight::Length(len)) => {
-            let absolute = len.to_px().unwrap_or(font_size) * style.scale_factor();
+            let absolute = len.to_px().unwrap_or(font_size);
             ParleyLineHeight::Absolute(absolute)
         }
     }
@@ -101,7 +101,7 @@ fn parley_line_height(style: &Style, entity: Entity, font_size: f32) -> ParleyLi
 fn parley_letter_spacing(style: &Style, entity: Entity) -> f32 {
     match style.letter_spacing.get_resolved(entity, &style.custom_letter_spacing_props) {
         Some(vizia_style::LetterSpacing::Length(length)) => {
-            length.to_px().unwrap_or(0.0) * style.scale_factor()
+            length.to_px().unwrap_or(0.0)
         }
         _ => 0.0,
     }
@@ -253,12 +253,13 @@ fn shape_run_with_parley(
     run_text: &str,
     byte_start: usize,
     run_style: &ParleyRunStyle,
+    scale: f32,
     fallback_font: &Font,
 ) -> Vec<ShapedFontRun> {
     let mut builder = text_context.parley_layout_context.ranged_builder(
         &mut text_context.parley_font_context,
         run_text,
-        1.0,
+        scale,
         false,
     );
 
@@ -495,12 +496,13 @@ fn add_run(
                     .map(|wrap| if *wrap { TextWrapMode::Wrap } else { TextWrapMode::NoWrap }),
             });
 
-            let run_style = parley_run_style(style, tree, entity, fallback_font.size());
+            let run_style = parley_run_style(style, tree, entity, layout_font_size);
             let font_runs = shape_run_with_parley(
                 text_context,
                 text.as_str(),
                 byte_start,
                 &run_style,
+                style.scale_factor(),
                 &fallback_font,
             );
 
@@ -788,5 +790,68 @@ mod tests {
 
         let run_style = parley_run_style(&cx.style, &cx.tree, child, 16.0);
         assert_eq!(run_style.font_weight, parley::FontWeight::new(700.0));
+    }
+
+    #[test]
+    fn spacing_and_absolute_line_height_scale_once() {
+        use crate::prelude::*;
+
+        let mut cx = Context::default();
+        cx.add_stylesheet(".spaced { letter-spacing: 2px; line-height: 40px; }").unwrap();
+        let entity = Label::new(&mut cx, "MMMM").class("spaced").entity();
+        crate::systems::style_system(&mut cx);
+
+        let mut measurements = Vec::new();
+        for scale in [1.0, 2.0] {
+            cx.style.dpi_factor = scale;
+            let scale = cx.style.scale_factor();
+            let layout = build_parley_layout(
+                entity,
+                &cx.style,
+                &cx.tree,
+                "MMMM",
+                &[],
+                &mut cx.text_context,
+            );
+            let run_style = parley_run_style(&cx.style, &cx.tree, entity, 16.0);
+            let fallback = super::resolve_font(
+                &cx.style,
+                &cx.tree,
+                entity,
+                &mut cx.text_context.font_collection,
+            );
+            let runs = super::shape_run_with_parley(
+                &mut cx.text_context,
+                "MMMM",
+                0,
+                &run_style,
+                scale,
+                &fallback,
+            );
+            let advance = layout.lines().next().unwrap().metrics().advance;
+            assert!((runs.last().unwrap().total_advance - advance).abs() < 0.1);
+
+            let mut editor = PlainEditor::new(16.0);
+            super::apply_editor_style(entity, &cx.style, &cx.tree, &mut editor);
+            editor.set_scale(scale);
+            editor.set_text("MMMM");
+            let mut driver = editor.driver(
+                &mut cx.text_context.parley_font_context,
+                &mut cx.text_context.parley_layout_context,
+            );
+            let editor_line = driver.layout().lines().next().unwrap().metrics().clone();
+            assert!(
+                (editor_line.line_height - layout.lines().next().unwrap().metrics().line_height)
+                    .abs()
+                    < 0.1
+            );
+            measurements.push((
+                layout.calculate_content_widths().max,
+                layout.lines().next().unwrap().metrics().line_height,
+            ));
+        }
+        assert!((measurements[1].0 - measurements[0].0 * 2.0).abs() < 0.1);
+        assert!((measurements[0].1 - 40.0).abs() < 0.1);
+        assert!((measurements[1].1 - 80.0).abs() < 0.1);
     }
 }
