@@ -208,12 +208,13 @@ fn layout_span_with_width(
         if let Some(range) = style.text_range.get(entity) {
             let rects = shaped.get_rects_for_range_with_width(range.clone(), Some(width));
 
-            let min_x = rects.iter().fold(1000000.0f32, |min, item| min.min(item.rect.x()));
-            let min_y = rects.iter().fold(1000000.0f32, |min, item| min.min(item.rect.y()));
-            let max_x = rects.iter().fold(0.0f32, |max, item| max.max(item.rect.right()));
-            let max_y = rects.iter().fold(0.0f32, |max, item| max.max(item.rect.bottom()));
-
-            bounds = BoundingBox::from_min_max(min_x, min_y, max_x, max_y);
+            if !rects.is_empty() {
+                let min_x = rects.iter().fold(f32::INFINITY, |min, item| min.min(item.rect.x()));
+                let min_y = rects.iter().fold(f32::INFINITY, |min, item| min.min(item.rect.y()));
+                let max_x = rects.iter().fold(f32::NEG_INFINITY, |max, item| max.max(item.rect.right()));
+                let max_y = rects.iter().fold(f32::NEG_INFINITY, |max, item| max.max(item.rect.bottom()));
+                bounds = BoundingBox::from_min_max(min_x, min_y, max_x, max_y);
+            }
         }
     }
 

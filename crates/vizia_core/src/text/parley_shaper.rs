@@ -568,6 +568,8 @@ pub(crate) fn pre_shaped_from_editor_layout(
         text: text.to_string(),
         text_align,
         max_lines: None,
+        ellipsis_layout: None,
+        is_rtl: resolved_text_direction(style, entity) == crate::style::Direction::RightToLeft,
         parley_layout: layout.clone(),
     }
 }
@@ -615,7 +617,16 @@ pub fn build_pre_shaped_text(
     let mut acc = PreShapedAccumulator {
         render_styles: vec![RenderStyle {
             paint: build_run_paint(style, entity),
-            variations: Vec::new(),
+            variations: parley_run_style(
+                style,
+                tree,
+                entity,
+                style
+                    .font_size
+                    .get_resolved(entity, &style.custom_font_size_props)
+                    .and_then(|size| size.0.to_px())
+                    .unwrap_or(16.0),
+            ).font_variations,
             fallback_font: resolve_font(style, tree, entity, &mut text_context.font_collection),
         }],
         text: String::new(),
@@ -632,14 +643,27 @@ pub fn build_pre_shaped_text(
 
     let parley_layout =
         build_parley_layout(entity, style, tree, &acc.text, &acc.style_ranges, text_context);
+    let mut typefaces = collect_typefaces(&parley_layout, text_context);
+    let ellipsis_layout = if style.text_overflow.get(entity).copied().unwrap_or_default()
+        == crate::prelude::TextOverflow::Ellipsis
+    {
+        let mut layout = build_parley_layout(entity, style, tree, "\u{2026}", &[], text_context);
+        layout.break_all_lines(None);
+        typefaces.extend(collect_typefaces(&layout, text_context));
+        Some(layout)
+    } else {
+        None
+    };
 
     PreShapedText {
         render_styles: acc.render_styles,
-        typefaces: collect_typefaces(&parley_layout, text_context),
+        typefaces,
         backgrounds: acc.backgrounds,
         text: acc.text,
         text_align,
         max_lines,
+        ellipsis_layout,
+        is_rtl: resolved_text_direction(style, entity) == crate::style::Direction::RightToLeft,
         parley_layout,
     }
 }
@@ -968,6 +992,49 @@ mod tests {
         justified.layout(70.0);
         justified.layout(100.0);
         assert!((end(&justified) - original_end).abs() < 0.01);
+    }
+
+    #[test]
+    fn ellipsis_respects_width_clamp_and_visible_geometry() {
+        use crate::prelude::*;
+
+        for (text, wrap, clamp, direction) in [
+            ("one two three four five", false, None, Direction::LeftToRight),
+            ("one two three four five", true, Some(LineClamp(1)), Direction::LeftToRight),
+            ("\u{5d0}\u{5d1}\u{5d2} \u{5d3}\u{5d4}\u{5d5} \u{5d6}\u{5d7}\u{5d8}", false, None, Direction::RightToLeft),
+        ] {
+            let mut cx = Context::default();
+            let mut label = Label::new(&mut cx, text)
+                .text_wrap(wrap)
+                .direction(direction)
+                .text_overflow(TextOverflow::Ellipsis);
+            if let Some(clamp) = clamp {
+                label = label.line_clamp(clamp);
+            }
+            let entity = label.entity();
+            crate::systems::binding_system(&mut cx);
+            crate::systems::style_system(&mut cx);
+            let pre = super::build_pre_shaped_text(entity, &mut cx.style, &cx.tree, &mut cx.text_context);
+            let mut shaped = crate::text::shaped_text::ShapedText::new(pre);
+            shaped.layout(55.0);
+            let ellipsis = shaped.line_ellipsis[0].as_ref().expect("text should be truncated");
+            assert!(!shaped.ellipsis_runs.is_empty());
+            assert!(ellipsis.clip_start >= 0.0 && ellipsis.clip_end <= 55.0);
+            assert!(ellipsis.clip_end > ellipsis.clip_start);
+            for rect in shaped.get_rects_for_range(0..text.len()) {
+                assert!(rect.rect.x() >= ellipsis.clip_start - 0.01);
+                assert!(rect.rect.right() <= ellipsis.clip_end + 0.01);
+            }
+            let last_character = text.char_indices().last().unwrap().0;
+            assert!(shaped.get_rects_for_range(last_character..text.len()).is_empty());
+            if direction == Direction::RightToLeft {
+                assert!(ellipsis.marker_x <= ellipsis.clip_start);
+            } else {
+                assert!(ellipsis.marker_x >= ellipsis.clip_end);
+            }
+            shaped.layout(1000.0);
+            assert!(shaped.line_ellipsis[0].is_none());
+        }
     }
 
     #[test]

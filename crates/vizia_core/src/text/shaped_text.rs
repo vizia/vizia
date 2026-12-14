@@ -76,6 +76,8 @@ pub struct PreShapedText {
     pub(crate) text_align: TextAlign,
     /// Maximum number of lines (from `line-clamp`).
     pub(crate) max_lines: Option<usize>,
+    pub(crate) ellipsis_layout: Option<parley::Layout<[u8; 4]>>,
+    pub(crate) is_rtl: bool,
     /// Parley layout used to source line ranges at a given wrap width.
     pub(crate) parley_layout: parley::Layout<[u8; 4]>,
 }
@@ -96,9 +98,20 @@ pub struct ShapedText {
     pub(crate) pre_shaped: PreShapedText,
     line_ranges: Vec<LineByteRange>,
     pub(crate) line_runs: Vec<Vec<DrawTextRun>>,
+    pub(crate) ellipsis_runs: Vec<DrawTextRun>,
+    pub(crate) ellipsis_baseline: f32,
+    pub(crate) line_ellipsis: Vec<Option<LineEllipsis>>,
     pub height: f32,
     pub max_intrinsic_width: f32,
     pub min_intrinsic_width: f32,
+}
+
+pub(crate) struct LineEllipsis {
+    pub(crate) text_x: f32,
+    pub(crate) clip_start: f32,
+    pub(crate) clip_end: f32,
+    pub(crate) marker_x: f32,
+    pub(crate) width: f32,
 }
 
 impl ShapedText {
@@ -107,10 +120,19 @@ impl ShapedText {
     pub fn new(pre_shaped: PreShapedText) -> Self {
         let widths = pre_shaped.parley_layout.calculate_content_widths();
         let (max_intrinsic_width, min_intrinsic_width) = (widths.max, widths.min);
+        let ellipsis_line =
+            pre_shaped.ellipsis_layout.as_ref().and_then(|layout| layout.lines().next());
+        let ellipsis_runs = ellipsis_line
+            .map(|line| build_line_runs(&pre_shaped, line))
+            .unwrap_or_default();
+        let ellipsis_baseline = ellipsis_line.map(|line| line.metrics().baseline).unwrap_or(0.0);
         ShapedText {
             pre_shaped,
             line_ranges: Vec::new(),
             line_runs: Vec::new(),
+            ellipsis_runs,
+            ellipsis_baseline,
+            line_ellipsis: Vec::new(),
             height: 0.0,
             max_intrinsic_width,
             min_intrinsic_width,
@@ -124,6 +146,67 @@ impl ShapedText {
         self.height = result.height;
         self.line_runs = self.pre_shaped.parley_layout.lines().take(self.line_ranges.len())
             .map(|line| build_line_runs(&self.pre_shaped, line))
+            .collect();
+        self.line_ellipsis = self.pre_shaped.parley_layout
+            .lines()
+            .take(self.line_ranges.len())
+            .enumerate()
+            .map(|(index, line)| {
+                if self.pre_shaped.ellipsis_layout.is_none() {
+                    return None;
+                }
+                let marker_width: f32 = self.ellipsis_runs.iter().map(|run| run.run_advance).sum();
+                let clusters: Vec<_> = line.runs()
+                    .flat_map(|run| {
+                        run.visual_clusters()
+                            .map(|cluster| (cluster.advance(), cluster.is_space_or_nbsp()))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+                let advance: f32 = clusters.iter().map(|(advance, _)| advance).sum();
+                let clamped = index + 1 == self.line_ranges.len()
+                    && self.pre_shaped.parley_layout.len() > self.line_ranges.len();
+                let width = width.max(0.0);
+                if advance <= width && !clamped {
+                    return None;
+                }
+                let budget = (width - marker_width).max(0.0);
+                let mut kept = 0.0;
+                let mut trailing_space = 0.0;
+                for index in 0..clusters.len() {
+                    let index =
+                        if self.pre_shaped.is_rtl { clusters.len() - 1 - index } else { index };
+                    let (advance, space) = clusters[index];
+                    if kept + advance > budget {
+                        break;
+                    }
+                    kept += advance;
+                    if space {
+                        trailing_space += advance;
+                    } else if advance > 0.0 {
+                        trailing_space = 0.0;
+                    }
+                }
+                kept -= trailing_space;
+                let combined = (kept + marker_width).min(width);
+                let start =
+                    if self.pre_shaped.is_rtl && self.pre_shaped.text_align == TextAlign::Justify {
+                        (width - combined).max(0.0)
+                    } else {
+                        compute_line_x_offset(self.pre_shaped.text_align, combined, width)
+                    };
+                let (text_x, clip_start, clip_end, marker_x) = if self.pre_shaped.is_rtl {
+                    (
+                        start + marker_width + kept - advance,
+                        start + marker_width,
+                        start + marker_width + kept,
+                        start,
+                    )
+                } else {
+                    (start, start, start + kept, start + kept)
+                };
+                Some(LineEllipsis { text_x, clip_start, clip_end, marker_x, width })
+            })
             .collect();
     }
 
@@ -247,11 +330,26 @@ impl ShapedText {
                     })
                 })
                 .unwrap_or(0.0);
+            let ellipsis = self.line_ellipsis.get(line_index).and_then(Option::as_ref);
+            let offset = if let Some(ellipsis) = ellipsis {
+                ellipsis.text_x - layout.get(line_index).unwrap().metrics().offset
+            } else {
+                offset
+            };
+            let mut left = bbox.x0 as f32 + offset;
+            let mut right = bbox.x1 as f32 + offset;
+            if let Some(ellipsis) = ellipsis {
+                left = left.max(ellipsis.clip_start);
+                right = right.min(ellipsis.clip_end);
+                if right <= left {
+                    return;
+                }
+            }
             result.push(TextBox {
                 rect: Rect::new(
-                    bbox.x0 as f32 + offset,
+                    left,
                     bbox.y0 as f32,
-                    bbox.x1 as f32 + offset,
+                    right,
                     bbox.y1 as f32,
                 ),
                 is_rtl,

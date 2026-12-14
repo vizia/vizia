@@ -180,7 +180,8 @@ pub trait TextModifiers: internal::Modifiable {
     );
 
     modifier!(
-        /// Sets the text overflow.
+        /// Sets the text overflow. Ellipsis replaces clipped text on overflowing lines,
+        /// including the last visible line when a line clamp hides further content.
         text_overflow,
         TextOverflow,
         SystemFlags::REFLOW
@@ -194,7 +195,7 @@ pub trait TextModifiers: internal::Modifiable {
     );
 
     modifier!(
-        /// Sets the max number of .
+        /// Sets the maximum number of visible text lines.
         line_clamp,
         LineClamp,
         SystemFlags::REFLOW
