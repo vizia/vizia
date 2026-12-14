@@ -216,6 +216,14 @@ pub(crate) fn layout_system(cx: &mut Context) {
                         .origin(entity)
                         .propagate(Propagation::Direct);
                     visit_entity(cx, entity, &mut event);
+                } else if cx.style.text_layout.contains(&entity)
+                    && cx.text_context.plain_editors.contains(entity)
+                {
+                    let mut event = Event::new(crate::views::TextboxContentWidthChanged)
+                        .target(entity)
+                        .origin(entity)
+                        .propagate(Propagation::Direct);
+                    visit_entity(cx, entity, &mut event);
                 }
             }
 

@@ -106,6 +106,7 @@ pub enum TextEvent {
 }
 
 pub(crate) struct TextboxStyleChanged;
+pub(crate) struct TextboxContentWidthChanged;
 
 /// The `Textbox` view provides an input control for editing a value as a string.
 ///
@@ -366,8 +367,8 @@ where
         };
         cx.style.set_text(cx.tree, entity, peek_text);
 
-        // Text edits don't go through `sync_editor_layout` (only triggered by
-        // `GeometryChanged`), so a paste that flips the auto-detected direction/alignment must
+        // Text edits don't necessarily go through `sync_editor_layout`, so a paste that flips
+        // the auto-detected direction/alignment must
         // resync the editor's own alignment here too. Otherwise parley's cursor geometry keeps
         // using the stale alignment while the visual glyphs/padding are already RTL-flipped.
         let align = resolve_parley_alignment(cx.style, entity);
@@ -412,7 +413,7 @@ where
 
     /// Resyncs the `PlainEditor`'s width/scale/alignment with the current layout, then
     /// rebuilds the shaped-glyph cache if anything actually changed.
-    fn sync_editor_layout(&self, cx: &mut EventContext) {
+    fn sync_editor_layout(&self, cx: &mut EventContext, refresh_style: bool) {
         let entity = cx.current;
 
         // Refresh the editor's font/text styling from the entity's resolved CSS style. This is
@@ -421,8 +422,10 @@ where
         // very first `apply_editor_style` call (in the `.build()` closure) can read stale/default
         // values. `GeometryChanged` always fires after a layout pass, which always runs after that
         // frame's restyle pass, so by this point the style is guaranteed to be correctly resolved.
-        if let Some(editor) = cx.text_context.plain_editors.get_mut(entity) {
-            apply_editor_style(entity, cx.style, cx.tree, editor);
+        if refresh_style {
+            if let Some(editor) = cx.text_context.plain_editors.get_mut(entity) {
+                apply_editor_style(entity, cx.style, cx.tree, editor);
+            }
         }
 
         let bounds = cx.bounds();
@@ -1663,6 +1666,48 @@ mod tests {
     }
 
     #[test]
+    fn padding_change_rewraps_editor_without_bounds_change() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        let padding = Signal::new(Units::Pixels(0.0));
+        let entity = Textbox::new_multiline(
+            &mut cx,
+            Signal::new("one two three four five six seven eight".to_string()),
+            true,
+        )
+        .width(Pixels(200.0))
+        .height(Pixels(100.0))
+        .padding_left(padding)
+        .entity();
+        crate::systems::binding_system(&mut cx);
+        let mut backend = crate::backend::BackendContext::new(cx);
+        backend.set_window_size(Entity::root(), 300.0, 150.0);
+        backend.process_style_updates();
+        backend.process_visual_updates();
+        let bounds = backend.0.cache.get_bounds(entity);
+        let before = {
+            let mut driver = backend.0.text_context.editor_driver(entity).unwrap();
+            driver.layout().lines().map(|line| line.text_range()).collect::<Vec<_>>()
+        };
+
+        padding.set(Units::Pixels(90.0));
+        crate::systems::binding_system(&mut backend.0);
+        backend.process_style_updates();
+        backend.process_visual_updates();
+        assert_eq!(backend.0.cache.get_bounds(entity), bounds);
+        let after = {
+            let mut driver = backend.0.text_context.editor_driver(entity).unwrap();
+            driver.layout().lines().map(|line| line.text_range()).collect::<Vec<_>>()
+        };
+        assert_ne!(before, after);
+        let shaped = backend.0.text_context.text_shaped.get(entity).unwrap();
+        let painted: Vec<_> = shaped.pre_shaped.parley_layout.lines()
+            .map(|line| line.text_range())
+            .collect();
+        assert_eq!(after, painted);
+    }
+
+    #[test]
     fn caret_movement_reuses_cached_line_blobs() {
         let mut cx = Context::new();
         cx.windows.insert(Entity::root(), Default::default());
@@ -1962,7 +2007,7 @@ where
             }
 
             WindowEvent::GeometryChanged(_) => {
-                self.sync_editor_layout(cx);
+                self.sync_editor_layout(cx, true);
             }
 
             WindowEvent::MouseDoubleClick(MouseButton::Left) => {
@@ -2225,7 +2270,8 @@ where
             _ => {}
         });
 
-        event.map(|_: &TextboxStyleChanged, _| self.sync_editor_layout(cx));
+        event.map(|_: &TextboxStyleChanged, _| self.sync_editor_layout(cx, true));
+        event.map(|_: &TextboxContentWidthChanged, _| self.sync_editor_layout(cx, false));
 
         // Textbox Events
         event.map(|text_event, _| match text_event {
@@ -2342,7 +2388,7 @@ where
                         }
                     }
 
-                    self.sync_editor_layout(cx);
+                    self.sync_editor_layout(cx, true);
 
                     if text.is_empty() {
                         if let Some(mut driver) = cx.text_context.editor_driver(entity) {
