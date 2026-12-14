@@ -633,8 +633,20 @@ where
             }
         }
 
+        let display = self.mask_str(preedit_txt);
+        let cursor = if !self.mask_visible && self.mask_char.get().is_some() {
+            cursor.map(|(start, end)| {
+                let map = |offset| {
+                    let grapheme = Self::byte_to_grapheme_index(preedit_txt, offset);
+                    Self::grapheme_index_to_byte(&display, grapheme)
+                };
+                (map(start), map(end))
+            })
+        } else {
+            cursor
+        };
         if let Some(mut driver) = cx.text_context.editor_driver(entity) {
-            driver.set_compose(preedit_txt, cursor);
+            driver.set_compose(&display, cursor);
         }
 
         cx.style.needs_access_update(entity);
@@ -1315,6 +1327,38 @@ fn byte_offset_to_char_index(character_lengths: &[u8], byte_offset: usize) -> us
         }
     }
     character_lengths.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::EventManager;
+
+    #[test]
+    fn masked_preedit_never_enters_editor_as_plaintext() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        let entity = Textbox::new(&mut cx, Signal::new(String::new()))
+            .mask_char(Some('\u{25cf}'))
+            .entity();
+        crate::systems::binding_system(&mut cx);
+
+        cx.emit_to(entity, TextEvent::UpdatePreedit("\u{e9}x".into(), Some((2, 3))));
+        EventManager::new().flush_events(&mut cx, |_| {});
+        let editor = cx.text_context.plain_editors.get(entity).unwrap();
+        assert_eq!(editor.raw_text(), "\u{25cf}\u{25cf}");
+        assert_eq!(editor.raw_selection().text_range(), 3..6);
+
+        cx.emit_to(entity, TextEvent::UpdatePreedit("\u{e9}".into(), Some((2, 2))));
+        EventManager::new().flush_events(&mut cx, |_| {});
+        let editor = cx.text_context.plain_editors.get(entity).unwrap();
+        assert_eq!(editor.raw_text(), "\u{25cf}");
+        assert_eq!(editor.raw_selection().text_range(), 3..3);
+
+        cx.emit_to(entity, TextEvent::ClearPreedit);
+        EventManager::new().flush_events(&mut cx, |_| {});
+        assert_eq!(cx.text_context.plain_editors.get(entity).unwrap().raw_text(), "");
+    }
 }
 
 impl<R, T> View for Textbox<R, T>
