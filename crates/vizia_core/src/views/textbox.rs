@@ -1509,33 +1509,69 @@ mod tests {
 
     #[test]
     fn editor_rebuilds_after_style_change_without_geometry_change() {
-            let mut cx = Context::new();
-            cx.windows.insert(Entity::root(), Default::default());
-            cx.add_stylesheet(".large { font-size: 32px; }").unwrap();
-            let large = Signal::new(false);
-            let entity = Textbox::new(&mut cx, Signal::new("text".to_string()))
-                .width(Pixels(200.0))
-                .height(Pixels(40.0))
-                .toggle_class("large", large)
-                .entity();
-            crate::systems::binding_system(&mut cx);
-            crate::systems::style_system(&mut cx);
-            crate::systems::text_system(&mut cx);
-            EventManager::new().flush_events(&mut cx, |_| {});
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        cx.add_stylesheet(".large { font-size: 32px; }").unwrap();
+        let large = Signal::new(false);
+        let entity = Textbox::new(&mut cx, Signal::new("text".to_string()))
+            .width(Pixels(200.0))
+            .height(Pixels(40.0))
+            .toggle_class("large", large)
+            .entity();
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        crate::systems::text_system(&mut cx);
+        EventManager::new().flush_events(&mut cx, |_| {});
 
-            large.set(true);
-            crate::systems::binding_system(&mut cx);
-            crate::systems::style_system(&mut cx);
-            crate::systems::text_system(&mut cx);
-            EventManager::new().flush_events(&mut cx, |_| {});
+        large.set(true);
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        crate::systems::text_system(&mut cx);
+        EventManager::new().flush_events(&mut cx, |_| {});
 
-            let mut driver = cx.text_context.editor_driver(entity).unwrap();
-            let layout = driver.layout();
-            let run = layout.lines().next().unwrap().runs().next().unwrap();
-            assert_eq!(run.font_size(), 32.0);
-            drop(driver);
-            let shaped = cx.text_context.text_shaped.get(entity).unwrap();
-            assert_eq!(shaped.pre_shaped.runs[0].font.size(), 32.0);
+        let mut driver = cx.text_context.editor_driver(entity).unwrap();
+        let layout = driver.layout();
+        let run = layout.lines().next().unwrap().runs().next().unwrap();
+        assert_eq!(run.font_size(), 32.0);
+        drop(driver);
+        let shaped = cx.text_context.text_shaped.get(entity).unwrap();
+        assert_eq!(shaped.pre_shaped.runs[0].font.size(), 32.0);
+    }
+
+    #[test]
+    fn caret_movement_reuses_cached_line_blobs() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        let entity = Textbox::new_multiline(
+            &mut cx,
+            Signal::new("first line\nsecond line".to_string()),
+            true,
+        )
+        .entity();
+        crate::systems::binding_system(&mut cx);
+        cx.emit_to(entity, TextEvent::StartEdit);
+        EventManager::new().flush_events(&mut cx, |_| {});
+        cx.text_context.editor_driver(entity).unwrap().select_byte_range(0, 0);
+        let blob_ids = |cx: &Context| {
+            cx.text_context
+                .text_shaped
+                .get(entity)
+                .unwrap()
+                .line_runs
+                .iter()
+                .flatten()
+                .map(|run| run.blob.unique_id())
+                .collect::<Vec<_>>()
+        };
+        let before = blob_ids(&cx);
+        assert!(before.len() >= 2);
+        cx.emit_to(entity, TextEvent::MoveCursor(TextMovement::Right, false));
+        EventManager::new().flush_events(&mut cx, |_| {});
+        assert_eq!(
+            cx.text_context.plain_editors.get(entity).unwrap().raw_selection().focus().index(),
+            1
+        );
+        assert_eq!(blob_ids(&cx), before);
     }
 }
 

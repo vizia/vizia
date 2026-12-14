@@ -19,9 +19,7 @@ use crate::text::{TextContext, resolved_text_direction};
 use vizia_input::MouseState;
 
 use super::ModelData;
-use super::text_draw_helpers::{
-    build_line_runs, build_run_cluster_advances, compute_line_x_offset,
-};
+use super::text_draw_helpers::compute_line_x_offset;
 
 /// A context used when drawing a view.
 ///
@@ -2425,9 +2423,6 @@ impl DrawContext<'_> {
             let layout = &shaped.pre_shaped.parley_layout;
             let text_len = shaped.pre_shaped.text.len();
             let visible_line_count = shaped.line_count();
-            let run_cluster_advances =
-                shaped.pre_shaped.runs.iter().map(build_run_cluster_advances).collect::<Vec<_>>();
-
             for line_index in 0..visible_line_count {
                 let Some(line) = layout.get(line_index) else { continue };
                 let mut line_range = line.text_range();
@@ -2442,26 +2437,18 @@ impl DrawContext<'_> {
                     line.metrics().advance,
                     text_constraint_width,
                 );
-                let line_runs = build_line_runs(
-                    &shaped.pre_shaped,
-                    &run_cluster_advances,
-                    line_range.start,
-                    line_range.end,
-                    line.metrics().baseline,
-                    line_x_offset,
-                );
-
-                for run in &line_runs {
+                let Some(line_runs) = shaped.line_runs.get(line_index) else { continue };
+                for run in line_runs {
                     canvas.draw_text_blob(
                         &run.blob,
-                        skia_safe::Point::new(base_x + run.x_offset, base_y),
+                        skia_safe::Point::new(base_x + line_x_offset + run.x_offset, base_y),
                         &run.paint,
                     );
 
                     // Underline.
                     if run.underline {
                         let y = base_y + run.baseline_y + line.metrics().descent * 0.3;
-                        let x_start = base_x + run.x_offset;
+                        let x_start = base_x + line_x_offset + run.x_offset;
                         let x_end = x_start + run.run_advance;
                         let mut paint = run.decoration_paint.clone();
                         paint.set_stroke_width(1.0);
@@ -2475,7 +2462,7 @@ impl DrawContext<'_> {
                     // Strikethrough.
                     if run.strikethrough {
                         let y = base_y + run.baseline_y - line.metrics().ascent * 0.4;
-                        let x_start = base_x + run.x_offset;
+                        let x_start = base_x + line_x_offset + run.x_offset;
                         let x_end = x_start + run.run_advance;
                         let mut paint = run.decoration_paint.clone();
                         paint.set_stroke_width(1.0);

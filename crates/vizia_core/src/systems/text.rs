@@ -31,9 +31,7 @@ pub(crate) fn text_system(cx: &mut Context) {
             // its bounds have not changed.
             if let Some(shaped) = cx.text_context.text_shaped.get_mut(entity) {
                 let paint = build_run_paint(&cx.style, entity);
-                for run in shaped.pre_shaped.runs.iter_mut() {
-                    run.paint = paint.clone();
-                }
+                shaped.update_editor_paint(paint);
                 cx.needs_redraw(entity);
             }
             cx.emit_to(entity, crate::views::TextboxStyleChanged);

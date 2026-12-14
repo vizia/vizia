@@ -9,7 +9,7 @@ mod proxy;
 mod resource;
 #[cfg(feature = "tokio")]
 mod task;
-mod text_draw_helpers;
+pub(crate) mod text_draw_helpers;
 
 use log::debug;
 use skia_safe::{

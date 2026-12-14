@@ -16,6 +16,10 @@ use parley::{
 use skia_safe::{Font, GlyphId, Paint, Rect};
 use vizia_style::TextAlign;
 
+use crate::context::text_draw_helpers::{
+    DrawTextRun, build_line_runs, build_run_cluster_advances,
+};
+
 pub(crate) fn compute_line_x_offset(
     align: TextAlign,
     line_width: f32,
@@ -114,6 +118,7 @@ struct LineByteRange {
 pub struct ShapedText {
     pub(crate) pre_shaped: PreShapedText,
     line_ranges: Vec<LineByteRange>,
+    pub(crate) line_runs: Vec<Vec<DrawTextRun>>,
     pub height: f32,
     pub max_intrinsic_width: f32,
     pub min_intrinsic_width: f32,
@@ -128,6 +133,7 @@ impl ShapedText {
         ShapedText {
             pre_shaped,
             line_ranges: Vec::new(),
+            line_runs: Vec::new(),
             height: 0.0,
             max_intrinsic_width,
             min_intrinsic_width,
@@ -139,6 +145,36 @@ impl ShapedText {
         let result = perform_layout(&mut self.pre_shaped, width);
         self.line_ranges = result.line_ranges;
         self.height = result.height;
+        let advances = self.pre_shaped.runs.iter().map(build_run_cluster_advances).collect::<Vec<_>>();
+        self.line_runs = self
+            .pre_shaped
+            .parley_layout
+            .lines()
+            .take(self.line_ranges.len())
+            .map(|line| {
+                let range = line.text_range();
+                build_line_runs(
+                    &self.pre_shaped,
+                    &advances,
+                    range.start,
+                    range.end,
+                    line.metrics().baseline,
+                    0.0,
+                )
+            })
+            .collect();
+    }
+
+    pub(crate) fn update_editor_paint(&mut self, paint: RunPaint) {
+        for run in &mut self.pre_shaped.runs {
+            run.paint = paint.clone();
+        }
+        for run in self.line_runs.iter_mut().flatten() {
+            run.paint = paint.fill.clone();
+            run.underline = paint.underline;
+            run.strikethrough = paint.strikethrough;
+            run.decoration_paint = paint.decoration_paint.clone();
+        }
     }
 
     // ── Metric API (replaces Paragraph's metric methods) ─────────────────────

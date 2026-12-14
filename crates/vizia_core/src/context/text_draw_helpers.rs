@@ -3,23 +3,23 @@ use crate::text::shaped_text::{PreShapedRun, PreShapedText};
 pub(super) use crate::text::shaped_text::compute_line_x_offset;
 
 #[derive(Clone)]
-pub(super) struct DrawTextRun {
-    pub(super) blob: TextBlob,
-    pub(super) x_offset: f32,
-    pub(super) run_advance: f32,
-    pub(super) paint: Paint,
-    pub(super) underline: bool,
-    pub(super) strikethrough: bool,
-    pub(super) decoration_paint: Paint,
-    pub(super) baseline_y: f32,
+pub(crate) struct DrawTextRun {
+    pub(crate) blob: TextBlob,
+    pub(crate) x_offset: f32,
+    pub(crate) run_advance: f32,
+    pub(crate) paint: Paint,
+    pub(crate) underline: bool,
+    pub(crate) strikethrough: bool,
+    pub(crate) decoration_paint: Paint,
+    pub(crate) baseline_y: f32,
 }
 
-pub(super) struct RunClusterAdvances {
+pub(crate) struct RunClusterAdvances {
     cluster_bytes: Vec<usize>,
     prefix_advances: Vec<f32>,
 }
 
-pub(super) fn build_line_runs(
+pub(crate) fn build_line_runs(
     pre: &PreShapedText,
     run_cluster_advances: &[RunClusterAdvances],
     line_start: usize,
@@ -80,7 +80,7 @@ pub(super) fn build_line_runs(
     runs
 }
 
-pub(super) fn build_run_cluster_advances(pre_run: &PreShapedRun) -> RunClusterAdvances {
+pub(crate) fn build_run_cluster_advances(pre_run: &PreShapedRun) -> RunClusterAdvances {
     if pre_run.glyphs.is_empty() {
         return RunClusterAdvances { cluster_bytes: Vec::new(), prefix_advances: vec![0.0] };
     }
