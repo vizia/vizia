@@ -89,7 +89,7 @@ log = "0.4"
 morphorm = "0.10"
 open = "5.4.5"
 parking_lot = "0.13"
-parley = { version = "0.11", features = ["accesskit", "complex-scripts"] }
+parley = { version = "0.12", features = ["complex-scripts"] }
 
 
 raw-window-handle = "0.6"

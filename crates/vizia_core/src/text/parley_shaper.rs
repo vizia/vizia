@@ -181,6 +181,7 @@ fn build_parley_layout(
         true,
     );
 
+    builder.set_base_direction(resolve_parley_direction(style, entity));
     builder.push_default(StyleProperty::FontSize(run_style.font_size));
     builder
         .push_default(StyleProperty::FontFamily(FontFamily::from(run_style.family_css.as_str())));
@@ -434,6 +435,14 @@ fn resolve_text_align(style: &Style, entity: Entity) -> TextAlign {
     flip_for_rtl(TextAlign::Left, is_rtl)
 }
 
+fn resolve_parley_direction(style: &Style, entity: Entity) -> parley::BaseDirection {
+    match style.direction.get(entity).copied().unwrap_or_default() {
+        crate::style::Direction::LeftToRight => parley::BaseDirection::Ltr,
+        crate::style::Direction::RightToLeft => parley::BaseDirection::Rtl,
+        crate::style::Direction::Auto => parley::BaseDirection::Auto,
+    }
+}
+
 fn flip_for_rtl(align: TextAlign, is_rtl: bool) -> TextAlign {
     let align = match align {
         TextAlign::Start => TextAlign::Left,
@@ -621,6 +630,10 @@ pub(crate) fn apply_editor_style(
 
     let family: FontFamily<'static> = FontFamily::from(run_style.family_css.as_str()).into_owned();
 
+    let direction = resolve_parley_direction(style, entity);
+    if editor.base_direction() != direction {
+        editor.set_base_direction(direction);
+    }
     let styles = editor.edit_styles();
     styles.insert(StyleProperty::FontSize(run_style.font_size));
     styles.insert(StyleProperty::FontFamily(family));
@@ -1103,6 +1116,58 @@ mod tests {
     }
 
     #[test]
+    fn paragraph_direction_controls_label_and_editor_bidi_order() {
+        use crate::prelude::*;
+
+        let mut cx = Context::default();
+        let mut orders = Vec::new();
+        for (text, direction, rtl) in [
+            ("ABC \u{05d0}\u{05d1} XYZ", Direction::LeftToRight, false),
+            ("ABC \u{05d0}\u{05d1} XYZ", Direction::RightToLeft, true),
+            ("ABC \u{05d0}\u{05d1} XYZ", Direction::Auto, false),
+            ("\u{05d0}\u{05d1} ABC", Direction::Auto, true),
+        ] {
+            let label = Label::new(&mut cx, text).direction(direction).entity();
+            let textbox = Textbox::new(&mut cx, Signal::new(text.to_string()))
+                .direction(direction)
+                .entity();
+            crate::systems::binding_system(&mut cx);
+            crate::systems::style_system(&mut cx);
+            let pre =
+                super::build_pre_shaped_text(label, &mut cx.style, &cx.tree, &mut cx.text_context);
+            assert_eq!(pre.parley_layout.is_rtl(), rtl);
+            let order: Vec<_> = pre
+                .parley_layout
+                .lines()
+                .next()
+                .unwrap()
+                .runs()
+                .map(|run| run.text_range().start)
+                .collect();
+            let mut editor = PlainEditor::new(16.0);
+            super::apply_editor_style(textbox, &cx.style, &cx.tree, &mut editor);
+            editor.set_text(text);
+            let mut driver = editor.driver(
+                &mut cx.text_context.parley_font_context,
+                &mut cx.text_context.parley_layout_context,
+            );
+            let layout = driver.layout();
+            assert_eq!(layout.is_rtl(), rtl);
+            let editor_order: Vec<_> = layout
+                .lines()
+                .next()
+                .unwrap()
+                .runs()
+                .map(|run| run.text_range().start)
+                .collect();
+            assert_eq!(editor_order, order);
+            orders.push(order);
+        }
+        assert_ne!(orders[0], orders[1]);
+        assert_eq!(orders[0], orders[2]);
+    }
+
+    #[test]
     fn cached_blobs_use_parleys_positioned_glyphs() {
         use crate::prelude::*;
 
@@ -1254,7 +1319,7 @@ mod tests {
             let item = pre.parley_layout.lines().next().unwrap().items().next().unwrap();
             let parley::PositionedLayoutItem::GlyphRun(glyph_run) = item else { panic!("expected glyph run") };
             let run = glyph_run.run();
-            assert!(run.normalized_coords().iter().any(|&coord| coord != 0));
+            assert!(run.normalized_coords().iter().any(|coord| coord.to_bits() != 0));
             let font_data = run.font();
             let typeface = pre.typefaces.get(&(font_data.data.id(), font_data.index)).unwrap();
             let style_index = u32::from_le_bytes(glyph_run.style().brush) as usize;

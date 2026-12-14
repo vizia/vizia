@@ -1673,6 +1673,30 @@ mod tests {
     }
 
     #[test]
+    fn editor_updates_base_direction_after_style_change() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        cx.add_stylesheet(".rtl { direction: rtl; }").unwrap();
+        let rtl = Signal::new(false);
+        let entity = Textbox::new(&mut cx, Signal::new("ABC \u{05d0}\u{05d1}".to_string()))
+            .toggle_class("rtl", rtl)
+            .entity();
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        crate::systems::text_system(&mut cx);
+        EventManager::new().flush_events(&mut cx, |_| {});
+        assert!(!cx.text_context.editor_driver(entity).unwrap().layout().is_rtl());
+
+        rtl.set(true);
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        crate::systems::text_system(&mut cx);
+        EventManager::new().flush_events(&mut cx, |_| {});
+        assert!(cx.text_context.editor_driver(entity).unwrap().layout().is_rtl());
+        assert!(cx.text_context.text_shaped.get(entity).unwrap().pre_shaped.parley_layout.is_rtl());
+    }
+
+    #[test]
     fn padding_change_rewraps_editor_without_bounds_change() {
         let mut cx = Context::new();
         cx.windows.insert(Entity::root(), Default::default());
@@ -1908,7 +1932,7 @@ where
                 line_node.set_text_direction(text_direction);
                 line_node.set_bounds(BoundingBox {
                     x: line_metrics.offset,
-                    y: line_metrics.baseline - line_metrics.ascent,
+                    y: line_metrics.content_block_min_coord,
                     w: line_metrics.advance,
                     h: line_metrics.line_height,
                 });
