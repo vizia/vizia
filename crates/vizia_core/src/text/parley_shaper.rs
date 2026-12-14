@@ -403,7 +403,7 @@ fn resolve_font(
         }
     }
 
-    font.set_edging(Edging::SubpixelAntiAlias);
+    font.set_edging(Edging::AntiAlias);
     font.set_subpixel(true);
 
     font

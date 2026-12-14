@@ -545,7 +545,7 @@ pub fn create_surface(
 
     let surface_props = SurfaceProps::new_with_text_properties(
         SurfacePropsFlags::default(),
-        PixelGeometry::RGBH,
+        PixelGeometry::default(),
         0.5,
         0.0,
     );
