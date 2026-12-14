@@ -37,6 +37,12 @@ struct ParleyRunStyle {
     text_wrap_mode: TextWrapMode,
 }
 
+struct ParleyStyleRange {
+    range: std::ops::Range<usize>,
+    style: ParleyRunStyle,
+    text_wrap_mode: Option<TextWrapMode>,
+}
+
 fn generic_family_name(family: crate::prelude::GenericFontFamily) -> &'static str {
     match family {
         crate::prelude::GenericFontFamily::Serif => "serif",
@@ -136,6 +142,7 @@ fn build_parley_layout(
     entity: Entity,
     style: &Style,
     text: &str,
+    style_ranges: &[ParleyStyleRange],
     text_context: &mut TextContext,
 ) -> Layout<[u8; 4]> {
     let font_size = style
@@ -161,6 +168,26 @@ fn build_parley_layout(
     builder.push_default(StyleProperty::LineHeight(run_style.line_height));
     builder.push_default(StyleProperty::LetterSpacing(run_style.letter_spacing));
     builder.push_default(StyleProperty::TextWrapMode(run_style.text_wrap_mode));
+
+    for style_range in style_ranges {
+        let run_style = &style_range.style;
+        builder.push(StyleProperty::FontSize(run_style.font_size), style_range.range.clone());
+        builder.push(
+            StyleProperty::FontFamily(FontFamily::from(run_style.family_css.as_str())),
+            style_range.range.clone(),
+        );
+        builder.push(StyleProperty::FontWeight(run_style.font_weight), style_range.range.clone());
+        builder.push(StyleProperty::FontWidth(run_style.font_width), style_range.range.clone());
+        builder.push(StyleProperty::FontStyle(run_style.font_style), style_range.range.clone());
+        builder.push(StyleProperty::LineHeight(run_style.line_height), style_range.range.clone());
+        builder.push(
+            StyleProperty::LetterSpacing(run_style.letter_spacing),
+            style_range.range.clone(),
+        );
+        if let Some(text_wrap_mode) = style_range.text_wrap_mode {
+            builder.push(StyleProperty::TextWrapMode(text_wrap_mode), style_range.range.clone());
+        }
+    }
 
     let mut layout: Layout<[u8; 4]> = builder.build(text);
     layout.break_all_lines(None);
@@ -420,6 +447,7 @@ pub(crate) fn resolve_parley_alignment(style: &Style, entity: Entity) -> parley:
 struct PreShapedAccumulator {
     runs: Vec<PreShapedRun>,
     text: String,
+    style_ranges: Vec<ParleyStyleRange>,
 }
 
 fn add_run(
@@ -438,6 +466,21 @@ fn add_run(
             acc.text.push_str(text.as_str());
             let byte_end = acc.text.len();
             style.text_range.insert(entity, byte_start..byte_end);
+
+            let layout_font_size = style
+                .font_size
+                .get_resolved(entity, &style.custom_font_size_props)
+                .and_then(|size| size.0.to_px())
+                .unwrap_or(16.0);
+            let layout_style = parley_run_style(style, entity, layout_font_size);
+            acc.style_ranges.push(ParleyStyleRange {
+                range: byte_start..byte_end,
+                style: layout_style,
+                text_wrap_mode: style
+                    .text_wrap
+                    .get(entity)
+                    .map(|wrap| if *wrap { TextWrapMode::Wrap } else { TextWrapMode::NoWrap }),
+            });
 
             let run_style = parley_run_style(style, entity, fallback_font.size());
             let font_runs = shape_run_with_parley(
@@ -587,7 +630,8 @@ pub fn build_pre_shaped_text(
     let text_align = resolve_text_align(style, entity);
     let max_lines = style.line_clamp.get(entity).map(|c| c.0 as usize);
 
-    let mut acc = PreShapedAccumulator { runs: Vec::new(), text: String::new() };
+    let mut acc =
+        PreShapedAccumulator { runs: Vec::new(), text: String::new(), style_ranges: Vec::new() };
 
     add_run(style, tree, entity, text_context, &mut acc);
 
@@ -595,19 +639,24 @@ pub fn build_pre_shaped_text(
     if let Some(last) = acc.runs.last_mut() {
         last.byte_range.end = acc.text.len();
     }
+    if let Some(last) = acc.style_ranges.last_mut() {
+        last.range.end = acc.text.len();
+    }
 
-    let parley_layout = build_parley_layout(entity, style, &acc.text, text_context);
+    let parley_layout =
+        build_parley_layout(entity, style, &acc.text, &acc.style_ranges, text_context);
 
     PreShapedText { runs: acc.runs, text: acc.text, text_align, max_lines, parley_layout }
 }
 
 #[cfg(test)]
-mod cjk_repro_tests {
+mod tests {
     use parley::editing::PlainEditor;
     use skia_safe::{FontMgr, textlayout::FontCollection};
 
-    use super::typeface_for_font_data;
+    use super::{ParleyStyleRange, build_parley_layout, parley_run_style, typeface_for_font_data};
     use crate::text::TextContext;
+    use crate::{entity::Entity, style::Style};
 
     fn make_text_context() -> TextContext {
         let mut font_collection = FontCollection::new();
@@ -679,5 +728,30 @@ mod cjk_repro_tests {
         }
         assert!(checked_any, "expected at least one glyph run to be checked");
     }
-}
 
+    #[test]
+    fn rich_text_layout_uses_span_font_size() {
+        let mut tc = make_text_context();
+        let mut style = Style::default();
+        style.dpi_factor = 1.0;
+        let entity = Entity::root();
+        let text = "MMMMMMMM";
+
+        let base_layout =
+            build_parley_layout(entity, &style, text, &[], &mut tc).calculate_content_widths();
+
+        let mut span_style = parley_run_style(&style, entity, 16.0);
+        span_style.font_size = 40.0;
+        let style_range =
+            ParleyStyleRange { range: 0..text.len(), style: span_style, text_wrap_mode: None };
+        let span_layout = build_parley_layout(entity, &style, text, &[style_range], &mut tc)
+            .calculate_content_widths();
+
+        assert!(
+            span_layout.max > base_layout.max * 2.0,
+            "expected range font size to affect layout width: base={}, span={}",
+            base_layout.max,
+            span_layout.max
+        );
+    }
+}
