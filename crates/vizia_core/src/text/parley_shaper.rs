@@ -320,7 +320,12 @@ pub(crate) fn font_for_run(
             typeface
         })
     };
-    Font::new(typeface, run.font_size())
+    let mut font = Font::new(typeface, run.font_size());
+    font.set_embolden(synthesis.embolden());
+    if let Some(angle) = synthesis.skew() {
+        font.set_skew_x(-angle.to_radians().tan());
+    }
+    font
 }
 
 pub(crate) fn build_run_paint(style: &Style, entity: Entity) -> RunPaint {
@@ -1156,6 +1161,38 @@ mod tests {
         let run = &shaped.line_runs[0][0];
         assert!(run.decoration_lines.contains(TextDecorationLine::Overline));
         assert_eq!(run.decoration_style, TextDecorationStyle::Wavy);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn synthetic_bold_and_italic_reach_drawing_font() {
+        use crate::prelude::*;
+
+        let Some(windows) = std::env::var_os("WINDIR") else { return };
+        let path = std::path::PathBuf::from(windows).join("Fonts").join("impact.ttf");
+        let Ok(data) = std::fs::read(path) else { return };
+        let mut cx = Context::default();
+        cx.text_context.parley_font_context.collection = parley::fontique::Collection::new(
+            parley::fontique::CollectionOptions { shared: false, system_fonts: false },
+        );
+        cx.load_font_mem(&data);
+        cx.add_stylesheet(
+            ".synthetic { font-family: \"Impact\"; font-weight: 900; font-style: italic; }",
+        ).unwrap();
+        let label = Label::new(&mut cx, "Text").class("synthetic").entity();
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        let pre = super::build_pre_shaped_text(label, &mut cx.style, &cx.tree, &mut cx.text_context);
+        let item = pre.parley_layout.lines().next().unwrap().items().next().unwrap();
+        let parley::PositionedLayoutItem::GlyphRun(glyph_run) = item else { panic!("expected glyph run") };
+        let run = glyph_run.run();
+        assert!(run.synthesis().embolden());
+        let angle = run.synthesis().skew().unwrap();
+        let data = run.font();
+        let typeface = pre.typefaces.get(&(data.data.id(), data.index)).unwrap();
+        let font = super::font_for_run(typeface.clone(), run, &[]);
+        assert!(font.is_embolden());
+        assert!((font.skew_x() + angle.to_radians().tan()).abs() < 0.0001);
     }
 
     #[cfg(target_os = "windows")]
