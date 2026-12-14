@@ -3,22 +3,20 @@
 //! [`ShapedText`] replaces `skia_safe::textlayout::Paragraph` as the per-entity
 //! text representation. It stores:
 //!
-//! - [`PreShapedText`] — glyph data from Parley shaping (built once in `text_system`).
-//! - Laid-out line byte ranges — rebuilt from `PreShapedText` on every `layout()` call
-//!   (e.g. when the widget is resized) without re-invoking the shaper.
+//! - [`PreShapedText`] — attributed Parley layout and drawing styles.
+//! - Line ranges and positioned Skia blobs, rebuilt when layout changes.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use parley::{
     Affinity, Cluster as ParleyCluster, editing::Cursor as ParleyCursor,
     editing::Selection as ParleySelection,
 };
-use skia_safe::{Font, GlyphId, Paint, Rect};
+use skia_safe::{Font, Paint, Rect, Typeface};
 use vizia_style::{TextAlign, TextDecorationLine, TextDecorationStyle};
 
-use crate::context::text_draw_helpers::{
-    DrawTextRun, build_line_runs, build_run_cluster_advances,
-};
+use crate::context::text_draw_helpers::{DrawTextRun, build_line_runs};
 
 pub(crate) fn compute_line_x_offset(
     align: TextAlign,
@@ -50,20 +48,6 @@ pub struct TextBox {
 // Produced by Parley shaping and stored inside `ShapedText`.
 // `layout()` reads these without re-invoking the shaper.
 
-/// One shaped glyph captured from Parley run data.
-#[derive(Debug, Clone)]
-pub(crate) struct PreGlyph {
-    pub glyph_id: GlyphId,
-    /// Absolute byte offset of this glyph's cluster in the full text.
-    pub cluster_byte: usize,
-    /// Origin of the glyph's cluster within the run.
-    pub cluster_x: f32,
-    /// X position as set by the shaper (relative to the start of the style run).
-    pub x: f32,
-    /// Y offset from the line baseline.
-    pub y: f32,
-}
-
 /// Style properties stored per pre-shaped run (needed for rendering).
 #[derive(Clone)]
 pub(crate) struct RunPaint {
@@ -73,25 +57,18 @@ pub(crate) struct RunPaint {
     pub decoration_paint: Paint,
 }
 
-/// A shaped but not yet line-broken run (same font, direction, and style).
-#[derive(Clone)]
-pub(crate) struct PreShapedRun {
-    pub font: Font,
+pub(crate) struct RenderStyle {
     pub paint: RunPaint,
-    /// Absolute byte range in the full text.
-    pub byte_range: Range<usize>,
-    /// Glyphs in shaper output order (visual left-to-right).
-    pub glyphs: Vec<PreGlyph>,
-    /// Total X advance of this run (from `RunInfo.advance.x`).
-    pub total_advance: f32,
+    pub variations: Vec<parley::FontVariation>,
+    pub fallback_font: Font,
 }
 
 /// Full pre-shaped text block — the result of running Parley shaping over an entity's text.
 /// This is stored in `TextContext::text_shaped` after `text_system` runs, and consumed by
 /// `text_layout_system` (via `ShapedText::layout`).
 pub struct PreShapedText {
-    /// Styled, shaped runs in logical text order.
-    pub(crate) runs: Vec<PreShapedRun>,
+    pub(crate) render_styles: Vec<RenderStyle>,
+    pub(crate) typefaces: HashMap<(u64, u32), Typeface>,
     pub(crate) backgrounds: Vec<(Range<usize>, Paint)>,
     /// The full display text (UTF-8).
     pub(crate) text: String,
@@ -145,29 +122,14 @@ impl ShapedText {
         let result = perform_layout(&mut self.pre_shaped, width);
         self.line_ranges = result.line_ranges;
         self.height = result.height;
-        let advances = self.pre_shaped.runs.iter().map(build_run_cluster_advances).collect::<Vec<_>>();
-        self.line_runs = self
-            .pre_shaped
-            .parley_layout
-            .lines()
-            .take(self.line_ranges.len())
-            .map(|line| {
-                let range = line.text_range();
-                build_line_runs(
-                    &self.pre_shaped,
-                    &advances,
-                    range.start,
-                    range.end,
-                    line.metrics().baseline,
-                    0.0,
-                )
-            })
+        self.line_runs = self.pre_shaped.parley_layout.lines().take(self.line_ranges.len())
+            .map(|line| build_line_runs(&self.pre_shaped, line))
             .collect();
     }
 
     pub(crate) fn update_editor_paint(&mut self, paint: RunPaint) {
-        for run in &mut self.pre_shaped.runs {
-            run.paint = paint.clone();
+        for style in &mut self.pre_shaped.render_styles {
+            style.paint = paint.clone();
         }
         for run in self.line_runs.iter_mut().flatten() {
             run.paint = paint.fill.clone();

@@ -1535,7 +1535,10 @@ mod tests {
         assert_eq!(run.font_size(), 32.0);
         drop(driver);
         let shaped = cx.text_context.text_shaped.get(entity).unwrap();
-        assert_eq!(shaped.pre_shaped.runs[0].font.size(), 32.0);
+        assert_eq!(
+            shaped.pre_shaped.parley_layout.lines().next().unwrap().runs().next().unwrap().font_size(),
+            32.0
+        );
     }
 
     #[test]

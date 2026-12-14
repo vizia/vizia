@@ -21,7 +21,7 @@ use crate::{
     style::Style,
     text::{
         TextContext, resolved_text_direction,
-        shaped_text::{PreGlyph, PreShapedRun, PreShapedText, RunPaint},
+        shaped_text::{PreShapedText, RenderStyle, RunPaint},
     },
     tree::Tree,
 };
@@ -42,6 +42,7 @@ struct ParleyStyleRange {
     range: std::ops::Range<usize>,
     style: ParleyRunStyle,
     text_wrap_mode: Option<TextWrapMode>,
+    render_style: u32,
 }
 
 fn generic_family_name(family: crate::prelude::GenericFontFamily) -> &'static str {
@@ -195,6 +196,10 @@ fn build_parley_layout(
 
     for style_range in style_ranges {
         let run_style = &style_range.style;
+        builder.push(
+            StyleProperty::Brush(style_range.render_style.to_le_bytes()),
+            style_range.range.clone(),
+        );
         builder.push(StyleProperty::FontSize(run_style.font_size), style_range.range.clone());
         builder.push(
             StyleProperty::FontFamily(FontFamily::from(run_style.family_css.as_str())),
@@ -220,36 +225,6 @@ fn build_parley_layout(
     let mut layout: Layout<[u8; 4]> = builder.build(text);
     layout.break_all_lines(None);
     layout
-}
-
-/// A group of glyphs that were all shaped using the same physical font (as chosen by
-/// Parley's fontique-based script/font fallback), along with the exact Skia [`Font`]
-/// built from that same font's raw data.
-struct ShapedFontRun {
-    font: Font,
-    glyphs: Vec<PreGlyph>,
-    total_advance: f32,
-}
-
-fn append_cluster_glyphs(
-    result: &mut Vec<PreGlyph>,
-    cluster_byte: usize,
-    cluster_x: f32,
-    glyphs: impl Iterator<Item = parley::Glyph>,
-) {
-    let mut pen_x = cluster_x;
-    for glyph in glyphs {
-        if let Ok(glyph_id) = u16::try_from(glyph.id) {
-            result.push(PreGlyph {
-                glyph_id,
-                cluster_byte,
-                cluster_x,
-                x: pen_x + glyph.x,
-                y: glyph.y,
-            });
-        }
-        pen_x += glyph.advance;
-    }
 }
 
 /// Resolves (and caches) a Skia [`Typeface`] built directly from the raw font bytes that
@@ -290,7 +265,30 @@ fn typeface_for_font_data(
     Some(typeface)
 }
 
-fn font_for_run(
+fn collect_typefaces(
+    layout: &Layout<[u8; 4]>,
+    text_context: &mut TextContext,
+) -> std::collections::HashMap<(u64, u32), Typeface> {
+    let mut typefaces = std::collections::HashMap::new();
+    for line in layout.lines() {
+        for item in line.items() {
+            if let PositionedLayoutItem::GlyphRun(glyph_run) = item {
+                let font_data = glyph_run.run().font();
+                let key = (font_data.data.id(), font_data.index);
+                if !typefaces.contains_key(&key) {
+                    if let Some(typeface) = typeface_for_font_data(text_context, font_data) {
+                        typefaces.insert(key, typeface);
+                    } else {
+                        log::warn!("Failed to load Parley's font for drawing");
+                    }
+                }
+            }
+        }
+    }
+    typefaces
+}
+
+pub(crate) fn font_for_run(
     typeface: Typeface,
     run: &parley::Run<'_, [u8; 4]>,
     variations: &[parley::FontVariation],
@@ -323,72 +321,6 @@ fn font_for_run(
         })
     };
     Font::new(typeface, run.font_size())
-}
-
-fn shape_run_with_parley(
-    text_context: &mut TextContext,
-    run_text: &str,
-    byte_start: usize,
-    run_style: &ParleyRunStyle,
-    scale: f32,
-    fallback_font: &Font,
-) -> Vec<ShapedFontRun> {
-    let mut builder = text_context.parley_layout_context.ranged_builder(
-        &mut text_context.parley_font_context,
-        run_text,
-        scale,
-        false,
-    );
-
-    builder
-        .push_default(StyleProperty::FontFamily(FontFamily::from(run_style.family_css.as_str())));
-    builder.push_default(StyleProperty::FontSize(run_style.font_size));
-    builder.push_default(StyleProperty::FontWeight(run_style.font_weight));
-    builder.push_default(StyleProperty::FontWidth(run_style.font_width));
-    builder.push_default(StyleProperty::FontStyle(run_style.font_style));
-    builder.push_default(StyleProperty::LineHeight(run_style.line_height));
-    builder.push_default(StyleProperty::LetterSpacing(run_style.letter_spacing));
-    builder.push_default(StyleProperty::FontVariations(FontVariations::from(
-        run_style.font_variations.as_slice(),
-    )));
-    builder.push_default(StyleProperty::TextWrapMode(run_style.text_wrap_mode));
-
-    let mut layout: Layout<[u8; 4]> = builder.build(run_text);
-    layout.break_all_lines(None);
-
-    let mut groups: Vec<ShapedFontRun> = Vec::new();
-    let mut running_x = 0.0f32;
-
-    for line in layout.lines() {
-        for item in line.items() {
-            if let PositionedLayoutItem::GlyphRun(glyph_run) = item {
-                let run = glyph_run.run();
-                let font = typeface_for_font_data(text_context, run.font())
-                    .map(|typeface| font_for_run(typeface, run, &run_style.font_variations))
-                    .unwrap_or_else(|| fallback_font.clone());
-
-                let mut glyphs = Vec::new();
-                for cluster in run.visual_clusters() {
-                    let cluster_range = cluster.text_range();
-                    let cluster_byte = byte_start + cluster_range.start;
-                    append_cluster_glyphs(
-                        &mut glyphs,
-                        cluster_byte,
-                        running_x,
-                        cluster.glyphs(),
-                    );
-
-                    running_x += cluster.advance();
-                }
-
-                if !glyphs.is_empty() {
-                    groups.push(ShapedFontRun { font, glyphs, total_advance: running_x });
-                }
-            }
-        }
-    }
-
-    groups
 }
 
 pub(crate) fn build_run_paint(style: &Style, entity: Entity) -> RunPaint {
@@ -528,7 +460,7 @@ pub(crate) fn resolve_parley_alignment(style: &Style, entity: Entity) -> parley:
 }
 
 struct PreShapedAccumulator {
-    runs: Vec<PreShapedRun>,
+    render_styles: Vec<RenderStyle>,
     text: String,
     style_ranges: Vec<ParleyStyleRange>,
     backgrounds: Vec<(std::ops::Range<usize>, Paint)>,
@@ -566,44 +498,23 @@ fn add_run(
                 .and_then(|size| size.0.to_px())
                 .unwrap_or(16.0);
             let layout_style = parley_run_style(style, tree, entity, layout_font_size);
+            let render_style = u32::try_from(acc.render_styles.len())
+                .expect("too many text style ranges");
+            acc.render_styles.push(RenderStyle {
+                paint: run_paint.clone(),
+                variations: layout_style.font_variations.clone(),
+                fallback_font: fallback_font.clone(),
+            });
             acc.style_ranges.push(ParleyStyleRange {
                 range: byte_start..byte_end,
                 style: layout_style,
+                render_style,
                 text_wrap_mode: style
                     .text_wrap
                     .get(entity)
                     .map(|wrap| if *wrap { TextWrapMode::Wrap } else { TextWrapMode::NoWrap }),
             });
 
-            let run_style = parley_run_style(style, tree, entity, layout_font_size);
-            let font_runs = shape_run_with_parley(
-                text_context,
-                text.as_str(),
-                byte_start,
-                &run_style,
-                style.scale_factor(),
-                &fallback_font,
-            );
-
-            if font_runs.is_empty() {
-                acc.runs.push(PreShapedRun {
-                    font: fallback_font,
-                    paint: run_paint,
-                    byte_range: byte_start..byte_end,
-                    glyphs: Vec::new(),
-                    total_advance: 0.0,
-                });
-            } else {
-                for font_run in font_runs {
-                    acc.runs.push(PreShapedRun {
-                        font: font_run.font,
-                        paint: run_paint.clone(),
-                        byte_range: byte_start..byte_end,
-                        glyphs: font_run.glyphs,
-                        total_advance: font_run.total_advance,
-                    });
-                }
-            }
         }
     }
 
@@ -645,46 +556,13 @@ pub(crate) fn pre_shaped_from_editor_layout(
             .unwrap_or(16.0),
     );
 
-    let mut runs: Vec<PreShapedRun> = Vec::new();
-    let mut running_x = 0.0f32;
-
-    for line in layout.lines() {
-        for item in line.items() {
-            if let PositionedLayoutItem::GlyphRun(glyph_run) = item {
-                let run = glyph_run.run();
-                let font = typeface_for_font_data(text_context, run.font())
-                    .map(|typeface| font_for_run(typeface, run, &run_style.font_variations))
-                    .unwrap_or_else(|| fallback_font.clone());
-
-                let mut glyphs = Vec::new();
-                for cluster in run.visual_clusters() {
-                    let cluster_range = cluster.text_range();
-                    let cluster_byte = cluster_range.start;
-                    append_cluster_glyphs(
-                        &mut glyphs,
-                        cluster_byte,
-                        running_x,
-                        cluster.glyphs(),
-                    );
-
-                    running_x += cluster.advance();
-                }
-
-                if !glyphs.is_empty() {
-                    runs.push(PreShapedRun {
-                        font,
-                        paint: paint.clone(),
-                        byte_range: 0..text.len(),
-                        glyphs,
-                        total_advance: running_x,
-                    });
-                }
-            }
-        }
-    }
-
     PreShapedText {
-        runs,
+        render_styles: vec![RenderStyle {
+            paint,
+            variations: run_style.font_variations,
+            fallback_font,
+        }],
+        typefaces: collect_typefaces(layout, text_context),
         backgrounds: Vec::new(),
         text: text.to_string(),
         text_align,
@@ -734,7 +612,11 @@ pub fn build_pre_shaped_text(
     let max_lines = style.line_clamp.get(entity).map(|c| c.0 as usize);
 
     let mut acc = PreShapedAccumulator {
-        runs: Vec::new(),
+        render_styles: vec![RenderStyle {
+            paint: build_run_paint(style, entity),
+            variations: Vec::new(),
+            fallback_font: resolve_font(style, tree, entity, &mut text_context.font_collection),
+        }],
         text: String::new(),
         style_ranges: Vec::new(),
         backgrounds: Vec::new(),
@@ -743,9 +625,6 @@ pub fn build_pre_shaped_text(
     add_run(style, tree, entity, text_context, &mut acc);
 
     acc.text.push('\u{200B}');
-    if let Some(last) = acc.runs.last_mut() {
-        last.byte_range.end = acc.text.len();
-    }
     if let Some(last) = acc.style_ranges.last_mut() {
         last.range.end = acc.text.len();
     }
@@ -754,7 +633,8 @@ pub fn build_pre_shaped_text(
         build_parley_layout(entity, style, tree, &acc.text, &acc.style_ranges, text_context);
 
     PreShapedText {
-        runs: acc.runs,
+        render_styles: acc.render_styles,
+        typefaces: collect_typefaces(&parley_layout, text_context),
         backgrounds: acc.backgrounds,
         text: acc.text,
         text_align,
@@ -859,7 +739,12 @@ mod tests {
         let mut span_style = parley_run_style(&style, &tree, entity, 16.0);
         span_style.font_size = 40.0;
         let style_range =
-            ParleyStyleRange { range: 0..text.len(), style: span_style, text_wrap_mode: None };
+            ParleyStyleRange {
+                range: 0..text.len(),
+                style: span_style,
+                text_wrap_mode: None,
+                render_style: 0,
+            };
         let span_layout = build_parley_layout(entity, &style, &tree, text, &[style_range], &mut tc)
             .calculate_content_widths();
 
@@ -896,6 +781,7 @@ mod tests {
         let mut cx = Context::default();
         cx.add_stylesheet(".spaced { letter-spacing: 2px; line-height: 40px; }").unwrap();
         let entity = Label::new(&mut cx, "MMMM").class("spaced").entity();
+        crate::systems::binding_system(&mut cx);
         crate::systems::style_system(&mut cx);
 
         let mut measurements = Vec::new();
@@ -910,23 +796,17 @@ mod tests {
                 &[],
                 &mut cx.text_context,
             );
-            let run_style = parley_run_style(&cx.style, &cx.tree, entity, 16.0);
-            let fallback = super::resolve_font(
-                &cx.style,
-                &cx.tree,
+            let pre = super::build_pre_shaped_text(
                 entity,
-                &mut cx.text_context.font_collection,
-            );
-            let runs = super::shape_run_with_parley(
+                &mut cx.style,
+                &cx.tree,
                 &mut cx.text_context,
-                "MMMM",
-                0,
-                &run_style,
-                scale,
-                &fallback,
             );
-            let advance = layout.lines().next().unwrap().metrics().advance;
-            assert!((runs.last().unwrap().total_advance - advance).abs() < 0.1);
+            let mut shaped = crate::text::shaped_text::ShapedText::new(pre);
+            shaped.layout(1000.0);
+            let advance = shaped.pre_shaped.parley_layout.lines().next().unwrap().metrics().advance;
+            let drawn_advance: f32 = shaped.line_runs[0].iter().map(|run| run.run_advance).sum();
+            assert!((drawn_advance - advance).abs() < 0.1);
 
             let mut editor = PlainEditor::new(16.0);
             super::apply_editor_style(entity, &cx.style, &cx.tree, &mut editor);
@@ -1016,16 +896,123 @@ mod tests {
     }
 
     #[test]
-    fn multi_glyph_clusters_keep_advances_and_offsets() {
-        let glyphs = [
-            parley::Glyph { id: 1, x: 1.0, y: -2.0, advance: 5.0, ..Default::default() },
-            parley::Glyph { id: 2, x: -1.0, y: 3.0, advance: 2.0, ..Default::default() },
-        ];
-        let mut result = Vec::new();
-        super::append_cluster_glyphs(&mut result, 4, 10.0, glyphs.into_iter());
-        assert_eq!((result[0].x, result[0].y), (11.0, -2.0));
-        assert_eq!((result[1].x, result[1].y), (14.0, 3.0));
-        assert_eq!((result[0].cluster_x, result[1].cluster_x), (10.0, 10.0));
+    fn rich_rtl_runs_are_painted_in_visual_order() {
+        use crate::prelude::*;
+
+        let mut cx = Context::default();
+        cx.add_stylesheet(".first { color: red; } .second { color: blue; }").unwrap();
+        let label = Label::rich(&mut cx, "", |cx| {
+            TextSpan::new(cx, "\u{05d0}\u{05d1}", |_| {}).class("first");
+            TextSpan::new(cx, "\u{05d2}\u{05d3}", |_| {}).class("second");
+        })
+        .direction(Direction::RightToLeft)
+        .entity();
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        let pre = super::build_pre_shaped_text(label, &mut cx.style, &cx.tree, &mut cx.text_context);
+        let mut shaped = crate::text::shaped_text::ShapedText::new(pre);
+        shaped.layout(200.0);
+        let runs = &shaped.line_runs[0];
+        let blue = runs.iter().position(|run| run.paint.color() == skia_safe::Color::BLUE).unwrap();
+        let red = runs.iter().position(|run| run.paint.color() == skia_safe::Color::RED).unwrap();
+        assert!(runs[blue].x_offset < runs[red].x_offset);
+        assert!(blue < red);
+    }
+
+    #[test]
+    fn arabic_word_split_across_spans_keeps_shaping_context() {
+        use crate::prelude::*;
+
+        let mut cx = Context::default();
+        let text = "\u{0645}\u{0631}\u{062d}\u{0628}\u{0627}";
+        let plain = Label::new(&mut cx, text).entity();
+        let rich = Label::rich(&mut cx, "", |cx| {
+            TextSpan::new(cx, "\u{0645}\u{0631}", |_| {});
+            TextSpan::new(cx, "\u{062d}\u{0628}\u{0627}", |_| {});
+        })
+        .entity();
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+
+        let render = |cx: &mut Context, entity| {
+            let pre = super::build_pre_shaped_text(
+                entity,
+                &mut cx.style,
+                &cx.tree,
+                &mut cx.text_context,
+            );
+            let mut shaped = crate::text::shaped_text::ShapedText::new(pre);
+            shaped.layout(200.0);
+            let mut surface = skia_safe::surfaces::raster_n32_premul((200, 40)).unwrap();
+            let canvas = surface.canvas();
+            canvas.clear(skia_safe::Color::WHITE);
+            for run in &shaped.line_runs[0] {
+                canvas.draw_text_blob(&run.blob, (run.x_offset, 0.0), &run.paint);
+            }
+            let pixels = surface.peek_pixels().unwrap();
+            (0..40)
+                .flat_map(|y| (0..200).map(move |x| (x, y)))
+                .map(|point| pixels.get_color(point))
+                .collect::<Vec<_>>()
+        };
+        let plain_pixels = render(&mut cx, plain);
+        let rich_pixels = render(&mut cx, rich);
+        assert!(plain_pixels.iter().any(|color| *color != skia_safe::Color::WHITE));
+        assert_eq!(rich_pixels, plain_pixels);
+    }
+
+    #[test]
+    fn cached_blobs_use_parleys_positioned_glyphs() {
+        use crate::prelude::*;
+
+        let mut cx = Context::default();
+        let label = Label::new(&mut cx, "a\u{301}\u{304}\u{307}").entity();
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        let pre = super::build_pre_shaped_text(label, &mut cx.style, &cx.tree, &mut cx.text_context);
+        let mut shaped = crate::text::shaped_text::ShapedText::new(pre);
+        shaped.layout(200.0);
+        let mut actual = skia_safe::surfaces::raster_n32_premul((200, 50)).unwrap();
+        let mut expected = skia_safe::surfaces::raster_n32_premul((200, 50)).unwrap();
+        actual.canvas().clear(skia_safe::Color::WHITE);
+        expected.canvas().clear(skia_safe::Color::WHITE);
+        for run in &shaped.line_runs[0] {
+            actual.canvas().draw_text_blob(&run.blob, (run.x_offset, 0.0), &run.paint);
+        }
+
+        let line = shaped.pre_shaped.parley_layout.lines().next().unwrap();
+        let mut has_vertical_offset = false;
+        let mut has_multiple_glyphs = false;
+        for item in line.items() {
+            let parley::PositionedLayoutItem::GlyphRun(glyph_run) = item else { continue };
+            let run = glyph_run.run();
+            has_multiple_glyphs |= run.visual_clusters().any(|cluster| cluster.glyphs().count() > 1);
+            let font_data = run.font();
+            let typeface = shaped.pre_shaped.typefaces.get(&(font_data.data.id(), font_data.index)).unwrap();
+            let style_index = u32::from_le_bytes(glyph_run.style().brush) as usize;
+            let style = &shaped.pre_shaped.render_styles[style_index];
+            let font = super::font_for_run(typeface.clone(), run, &style.variations);
+            let glyphs: Vec<_> = glyph_run.positioned_glyphs().collect();
+            if glyphs.is_empty() {
+                continue;
+            }
+            has_vertical_offset |= glyphs.iter().any(|glyph| (glyph.y - glyph_run.baseline()).abs() > 0.01);
+            let mut builder = skia_safe::TextBlobBuilder::new();
+            let (ids, positions) = builder.alloc_run_pos(&font, glyphs.len(), None);
+            for (index, glyph) in glyphs.iter().enumerate() {
+                ids[index] = u16::try_from(glyph.id).unwrap();
+                positions[index] = skia_safe::Point::new(glyph.x, glyph.y);
+            }
+            expected.canvas().draw_text_blob(&builder.make().unwrap(), (0.0, 0.0), &style.paint.fill);
+        }
+        assert!(has_multiple_glyphs && has_vertical_offset);
+        let actual_pixels = actual.peek_pixels().unwrap();
+        let expected_pixels = expected.peek_pixels().unwrap();
+        for y in 0..50 {
+            for x in 0..200 {
+                assert_eq!(actual_pixels.get_color((x, y)), expected_pixels.get_color((x, y)));
+            }
+        }
     }
 
     #[test]
@@ -1090,9 +1077,15 @@ mod tests {
         let pre = super::build_pre_shaped_text(label, &mut cx.style, &cx.tree, &mut cx.text_context);
 
         let check = |pre: &crate::text::shaped_text::PreShapedText| {
-            let run = pre.parley_layout.lines().next().unwrap().runs().next().unwrap();
+            let item = pre.parley_layout.lines().next().unwrap().items().next().unwrap();
+            let parley::PositionedLayoutItem::GlyphRun(glyph_run) = item else { panic!("expected glyph run") };
+            let run = glyph_run.run();
             assert!(run.normalized_coords().iter().any(|&coord| coord != 0));
-            let coordinates = pre.runs[0].font.typeface().variation_design_position().unwrap();
+            let font_data = run.font();
+            let typeface = pre.typefaces.get(&(font_data.data.id(), font_data.index)).unwrap();
+            let style_index = u32::from_le_bytes(glyph_run.style().brush) as usize;
+            let font = super::font_for_run(typeface.clone(), run, &pre.render_styles[style_index].variations);
+            let coordinates = font.typeface().variation_design_position().unwrap();
             let weight = coordinates.iter().find(|coordinate| coordinate.axis == weight_axis).unwrap();
             assert_eq!(weight.value, 650.0);
         };
