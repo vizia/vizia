@@ -21,6 +21,92 @@ use vizia_input::MouseState;
 use super::ModelData;
 use super::text_draw_helpers::compute_line_x_offset;
 
+fn draw_text_decoration(
+    canvas: &skia_safe::Canvas,
+    start: f32,
+    end: f32,
+    y: f32,
+    paint: &Paint,
+    style: TextDecorationStyle,
+) {
+    let mut paint = paint.clone();
+    paint.set_style(PaintStyle::Stroke);
+    paint.set_stroke_width(1.0);
+    match style {
+        TextDecorationStyle::Solid => {
+            canvas.draw_line((start, y), (end, y), &paint);
+        }
+        TextDecorationStyle::Double => {
+            canvas.draw_line((start, y - 1.0), (end, y - 1.0), &paint);
+            canvas.draw_line((start, y + 1.0), (end, y + 1.0), &paint);
+        }
+        TextDecorationStyle::Dotted | TextDecorationStyle::Dashed => {
+            if style == TextDecorationStyle::Dotted {
+                paint.set_path_effect(PathEffect::dash(&[0.0, 3.0], 0.0));
+                paint.set_stroke_cap(skia_safe::PaintCap::Round);
+            } else {
+                paint.set_path_effect(PathEffect::dash(&[4.0, 3.0], 0.0));
+            }
+            canvas.draw_line((start, y), (end, y), &paint);
+        }
+        TextDecorationStyle::Wavy => {
+            let mut path = PathBuilder::new();
+            path.move_to((start, y));
+            let width = (end - start).max(0.0);
+            let mut offset = 0.0;
+            let mut direction = 1.0;
+            while offset < width {
+                let next = (offset + 2.0).min(width);
+                if next == offset {
+                    break;
+                }
+                path.quad_to(
+                    (start + (offset + next) * 0.5, y + direction * 2.0),
+                    (start + next, y),
+                );
+                direction = -direction;
+                offset = next;
+            }
+            canvas.draw_path(&path.detach(), &paint);
+        }
+    };
+}
+
+#[cfg(test)]
+mod decoration_tests {
+    use super::*;
+
+    #[test]
+    fn decoration_styles_produce_distinct_strokes() {
+        let render = |style| {
+            let mut surface = skia_safe::surfaces::raster_n32_premul((64, 12)).unwrap();
+            let canvas = surface.canvas();
+            canvas.clear(skia_safe::Color::WHITE);
+            let mut paint = Paint::default();
+            paint.set_color(skia_safe::Color::BLACK);
+            draw_text_decoration(canvas, 4.0, 60.0, 6.0, &paint, style);
+            let pixels = surface.peek_pixels().unwrap();
+            (0..12)
+                .flat_map(|y| (0..64).map(move |x| (x, y)))
+                .map(|point| pixels.get_color(point))
+                .collect::<Vec<_>>()
+        };
+        let styles = [
+            TextDecorationStyle::Solid,
+            TextDecorationStyle::Double,
+            TextDecorationStyle::Dotted,
+            TextDecorationStyle::Dashed,
+            TextDecorationStyle::Wavy,
+        ];
+        let images = styles.map(render);
+        for i in 0..images.len() {
+            for j in i + 1..images.len() {
+                assert_ne!(images[i], images[j], "{:?} and {:?}", styles[i], styles[j]);
+            }
+        }
+    }
+}
+
 /// A context used when drawing a view.
 ///
 /// The `DrawContext` is provided by the [`draw`](crate::view::View::draw) method in [`View`] and can be used to immutably access the
@@ -2445,32 +2531,23 @@ impl DrawContext<'_> {
                         &run.paint,
                     );
 
-                    // Underline.
-                    if run.underline {
-                        let y = base_y + run.baseline_y + line.metrics().descent * 0.3;
-                        let x_start = base_x + line_x_offset + run.x_offset;
-                        let x_end = x_start + run.run_advance;
-                        let mut paint = run.decoration_paint.clone();
-                        paint.set_stroke_width(1.0);
-                        canvas.draw_line(
-                            skia_safe::Point::new(x_start, y),
-                            skia_safe::Point::new(x_end, y),
-                            &paint,
-                        );
-                    }
-
-                    // Strikethrough.
-                    if run.strikethrough {
-                        let y = base_y + run.baseline_y - line.metrics().ascent * 0.4;
-                        let x_start = base_x + line_x_offset + run.x_offset;
-                        let x_end = x_start + run.run_advance;
-                        let mut paint = run.decoration_paint.clone();
-                        paint.set_stroke_width(1.0);
-                        canvas.draw_line(
-                            skia_safe::Point::new(x_start, y),
-                            skia_safe::Point::new(x_end, y),
-                            &paint,
-                        );
+                    let x_start = base_x + line_x_offset + run.x_offset;
+                    let x_end = x_start + run.run_advance;
+                    for (flag, y) in [
+                        (TextDecorationLine::Underline, run.baseline_y + line.metrics().descent * 0.3),
+                        (TextDecorationLine::Overline, run.baseline_y - line.metrics().ascent),
+                        (TextDecorationLine::Strikethrough, run.baseline_y - line.metrics().ascent * 0.4),
+                    ] {
+                        if run.decoration_lines.contains(flag) {
+                            draw_text_decoration(
+                                canvas,
+                                x_start,
+                                x_end,
+                                base_y + y,
+                                &run.decoration_paint,
+                                run.decoration_style,
+                            );
+                        }
                     }
                 }
             }

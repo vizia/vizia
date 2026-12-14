@@ -1,4 +1,5 @@
 use skia_safe::{Paint, Point, TextBlob, TextBlobBuilder};
+use vizia_style::{TextDecorationLine, TextDecorationStyle};
 use crate::text::shaped_text::{PreShapedRun, PreShapedText};
 pub(super) use crate::text::shaped_text::compute_line_x_offset;
 
@@ -8,8 +9,8 @@ pub(crate) struct DrawTextRun {
     pub(crate) x_offset: f32,
     pub(crate) run_advance: f32,
     pub(crate) paint: Paint,
-    pub(crate) underline: bool,
-    pub(crate) strikethrough: bool,
+    pub(crate) decoration_lines: TextDecorationLine,
+    pub(crate) decoration_style: TextDecorationStyle,
     pub(crate) decoration_paint: Paint,
     pub(crate) baseline_y: f32,
 }
@@ -68,8 +69,8 @@ pub(crate) fn build_line_runs(
             x_offset: cursor_x,
             run_advance: slice_advance,
             paint: pre_run.paint.fill.clone(),
-            underline: pre_run.paint.underline,
-            strikethrough: pre_run.paint.strikethrough,
+            decoration_lines: pre_run.paint.decoration_lines,
+            decoration_style: pre_run.paint.decoration_style,
             decoration_paint: pre_run.paint.decoration_paint.clone(),
             baseline_y,
         });
@@ -174,8 +175,8 @@ mod tests {
         assert_ne!(glyph_id, 0);
         let paint = RunPaint {
             fill: Paint::default(),
-            underline: false,
-            strikethrough: false,
+            decoration_lines: TextDecorationLine::empty(),
+            decoration_style: TextDecorationStyle::Solid,
             decoration_paint: Paint::default(),
         };
         let mut pre = PreShapedText {

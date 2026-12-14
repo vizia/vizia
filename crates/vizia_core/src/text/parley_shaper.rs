@@ -358,18 +358,10 @@ pub(crate) fn build_run_paint(style: &Style, entity: Entity) -> RunPaint {
     decoration_paint.set_color(dec_color);
     decoration_paint.set_anti_alias(true);
 
-    let underline = style
-        .text_decoration_line
-        .get(entity)
-        .map(|d| d.contains(vizia_style::TextDecorationLine::Underline))
-        .unwrap_or(false);
-    let strikethrough = style
-        .text_decoration_line
-        .get(entity)
-        .map(|d| d.contains(vizia_style::TextDecorationLine::Strikethrough))
-        .unwrap_or(false);
+    let decoration_lines = style.text_decoration_line.get(entity).copied().unwrap_or_default();
+    let decoration_style = style.text_decoration_style.get(entity).copied().unwrap_or_default();
 
-    RunPaint { fill: fill_paint, underline, strikethrough, decoration_paint }
+    RunPaint { fill: fill_paint, decoration_lines, decoration_style, decoration_paint }
 }
 
 fn resolve_font(
@@ -962,5 +954,30 @@ mod tests {
         assert_eq!((result[0].x, result[0].y), (11.0, -2.0));
         assert_eq!((result[1].x, result[1].y), (14.0, 3.0));
         assert_eq!((result[0].cluster_x, result[1].cluster_x), (10.0, 10.0));
+    }
+
+    #[test]
+    fn overline_and_decoration_style_reach_draw_runs() {
+        use crate::prelude::*;
+
+        let mut cx = Context::default();
+        cx.add_stylesheet(
+            ".decorated { text-decoration-line: overline; text-decoration-style: wavy; }",
+        )
+        .unwrap();
+        let entity = Label::new(&mut cx, "text").class("decorated").entity();
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        let pre = super::build_pre_shaped_text(
+            entity,
+            &mut cx.style,
+            &cx.tree,
+            &mut cx.text_context,
+        );
+        let mut shaped = crate::text::shaped_text::ShapedText::new(pre);
+        shaped.layout(100.0);
+        let run = &shaped.line_runs[0][0];
+        assert!(run.decoration_lines.contains(TextDecorationLine::Overline));
+        assert_eq!(run.decoration_style, TextDecorationStyle::Wavy);
     }
 }

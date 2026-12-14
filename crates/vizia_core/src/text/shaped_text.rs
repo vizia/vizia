@@ -14,7 +14,7 @@ use parley::{
     editing::Selection as ParleySelection,
 };
 use skia_safe::{Font, GlyphId, Paint, Rect};
-use vizia_style::TextAlign;
+use vizia_style::{TextAlign, TextDecorationLine, TextDecorationStyle};
 
 use crate::context::text_draw_helpers::{
     DrawTextRun, build_line_runs, build_run_cluster_advances,
@@ -68,8 +68,8 @@ pub(crate) struct PreGlyph {
 #[derive(Clone)]
 pub(crate) struct RunPaint {
     pub fill: Paint,
-    pub underline: bool,
-    pub strikethrough: bool,
+    pub decoration_lines: TextDecorationLine,
+    pub decoration_style: TextDecorationStyle,
     pub decoration_paint: Paint,
 }
 
@@ -171,8 +171,8 @@ impl ShapedText {
         }
         for run in self.line_runs.iter_mut().flatten() {
             run.paint = paint.fill.clone();
-            run.underline = paint.underline;
-            run.strikethrough = paint.strikethrough;
+            run.decoration_lines = paint.decoration_lines;
+            run.decoration_style = paint.decoration_style;
             run.decoration_paint = paint.decoration_paint.clone();
         }
     }
