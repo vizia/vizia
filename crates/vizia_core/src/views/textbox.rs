@@ -271,7 +271,7 @@ where
                 .and_then(|size| size.0.to_px())
                 .unwrap_or(16.0);
             let mut editor = PlainEditor::new(font_size);
-            apply_editor_style(entity, &cx.style, &mut editor);
+            apply_editor_style(entity, &cx.style, &cx.tree, &mut editor);
             cx.text_context.plain_editors.insert(entity, editor);
 
             cx.add_listener(move |textbox: &mut Self, cx, event| {
@@ -391,8 +391,14 @@ where
         let text = driver.editor.raw_text().to_string();
         drop(driver);
 
-        let pre_shaped =
-            pre_shaped_from_editor_layout(entity, cx.style, &text, &layout, &mut cx.text_context);
+        let pre_shaped = pre_shaped_from_editor_layout(
+            entity,
+            cx.style,
+            cx.tree,
+            &text,
+            &layout,
+            &mut cx.text_context,
+        );
         let mut shaped = ShapedText::new(pre_shaped);
         shaped.layout(width);
         cx.text_context.text_shaped.insert(entity, shaped);
@@ -415,7 +421,7 @@ where
         // values. `GeometryChanged` always fires after a layout pass, which always runs after that
         // frame's restyle pass, so by this point the style is guaranteed to be correctly resolved.
         if let Some(editor) = cx.text_context.plain_editors.get_mut(entity) {
-            apply_editor_style(entity, cx.style, editor);
+            apply_editor_style(entity, cx.style, cx.tree, editor);
         }
 
         let bounds = cx.bounds();
@@ -1284,8 +1290,14 @@ fn push_editor_text_and_rebuild(entity: Entity, cx: &mut Context, display: &str)
         let layout = driver.layout().clone();
         let text = driver.editor.raw_text().to_string();
         drop(driver);
-        let pre_shaped =
-            pre_shaped_from_editor_layout(entity, &cx.style, &text, &layout, &mut cx.text_context);
+        let pre_shaped = pre_shaped_from_editor_layout(
+            entity,
+            &cx.style,
+            &cx.tree,
+            &text,
+            &layout,
+            &mut cx.text_context,
+        );
         let mut shaped = ShapedText::new(pre_shaped);
         shaped.layout(f32::MAX);
         cx.text_context.text_shaped.insert(entity, shaped);
@@ -1926,7 +1938,7 @@ where
 
                     let entity = cx.current;
                     if let Some(editor) = cx.text_context.plain_editors.get_mut(entity) {
-                        apply_editor_style(entity, cx.style, editor);
+                        apply_editor_style(entity, cx.style, cx.tree, editor);
                     }
 
                     if text.is_empty() {
@@ -2085,14 +2097,14 @@ where
 
             TextEvent::Cut => {
                 #[cfg(feature = "clipboard")]
-                if self.edit {
-                    if let Some(selected_text) = self.clone_selected(cx) {
-                        if !selected_text.is_empty() {
-                            self.edited_since_focus = true;
-                            self.edited_once = true;
-                            cx.set_clipboard(selected_text)
-                                .expect("Failed to add text to clipboard");
-                            self.delete_text(cx, DeleteMovement::BackwardGrapheme);
+                if self.edit
+                    && let Some(selected_text) = self.clone_selected(cx)
+                    && !selected_text.is_empty()
+                {
+                    self.edited_since_focus = true;
+                    self.edited_once = true;
+                    cx.set_clipboard(selected_text).expect("Failed to add text to clipboard");
+                    self.delete_text(cx, DeleteMovement::BackwardGrapheme);
 
                     let text = self.clone_text(cx);
 

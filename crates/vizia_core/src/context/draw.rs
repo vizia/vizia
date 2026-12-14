@@ -15,7 +15,7 @@ use crate::events::ViewHandler;
 use crate::prelude::*;
 use crate::resource::{ImageOrSvg, ResourceManager};
 use crate::systems::text_origin;
-use crate::text::TextContext;
+use crate::text::{TextContext, resolved_text_direction};
 use vizia_input::MouseState;
 
 use super::ModelData;

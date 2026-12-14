@@ -107,15 +107,21 @@ fn parley_letter_spacing(style: &Style, entity: Entity) -> f32 {
     }
 }
 
-fn parley_run_style(style: &Style, entity: Entity, font_size: f32) -> ParleyRunStyle {
+fn parley_run_style(
+    style: &Style,
+    tree: &Tree<Entity>,
+    entity: Entity,
+    font_size: f32,
+) -> ParleyRunStyle {
     let default_families: Vec<FamilyOwned> =
         vec![FamilyOwned::Generic(crate::prelude::GenericFontFamily::SansSerif)];
     let families: &[FamilyOwned] =
         style.font_family.get(entity).map(Vec::as_slice).unwrap_or(default_families.as_slice());
 
     let family_css = family_list_to_css(families);
-    let font_weight =
-        ParleyFontWeight::new(style.font_weight.get(entity).copied().unwrap_or_default().0 as f32);
+    let font_weight = ParleyFontWeight::new(
+        style.resolved_font_weight(tree, entity).unwrap_or_default().0 as f32,
+    );
     let font_width = parley_font_width(style.font_width.get(entity).copied().unwrap_or_default());
     let font_style = parley_font_style(style.font_slant.get(entity).copied().unwrap_or_default());
     let line_height = parley_line_height(style, entity, font_size);
@@ -141,6 +147,7 @@ fn parley_run_style(style: &Style, entity: Entity, font_size: f32) -> ParleyRunS
 fn build_parley_layout(
     entity: Entity,
     style: &Style,
+    tree: &Tree<Entity>,
     text: &str,
     style_ranges: &[ParleyStyleRange],
     text_context: &mut TextContext,
@@ -150,7 +157,7 @@ fn build_parley_layout(
         .get_resolved(entity, &style.custom_font_size_props)
         .and_then(|size| size.0.to_px())
         .unwrap_or(16.0);
-    let run_style = parley_run_style(style, entity, font_size);
+    let run_style = parley_run_style(style, tree, entity, font_size);
 
     let mut builder = text_context.parley_layout_context.ranged_builder(
         &mut text_context.parley_font_context,
@@ -228,13 +235,13 @@ fn typeface_for_font_data(
         return Some(typeface.clone());
     }
 
-    let data = font_data.data.data();
+    let data = skia_safe::Data::new_copy(font_data.data.data());
     let typeface = text_context
         .default_font_manager
-        .new_from_data(data, font_data.index as usize)
+        .new_from_data(data.clone(), font_data.index)
         .or_else(|| {
             (font_data.index != 0)
-                .then(|| text_context.default_font_manager.new_from_data(data, 0))
+                .then(|| text_context.default_font_manager.new_from_data(data, 0u32))
                 .flatten()
         })?;
     text_context.typeface_cache.insert(key, typeface.clone());
@@ -350,7 +357,12 @@ pub(crate) fn build_run_paint(style: &Style, entity: Entity) -> RunPaint {
     RunPaint { fill: fill_paint, underline, strikethrough, decoration_paint }
 }
 
-fn resolve_font(style: &Style, entity: Entity, font_collection: &mut FontCollection) -> Font {
+fn resolve_font(
+    style: &Style,
+    tree: &Tree<Entity>,
+    entity: Entity,
+    font_collection: &mut FontCollection,
+) -> Font {
     let scale = style.scale_factor();
 
     let font_size = style
@@ -360,7 +372,7 @@ fn resolve_font(style: &Style, entity: Entity, font_collection: &mut FontCollect
         .unwrap_or(16.0)
         * scale;
 
-    let weight = style.font_weight.get(entity).copied().unwrap_or_default();
+    let weight = style.resolved_font_weight(tree, entity).unwrap_or_default();
     let width = style.font_width.get(entity).copied().unwrap_or_default();
     let slant = style.font_slant.get(entity).copied().unwrap_or_default();
     let font_style = FontStyle::new(weight.into(), width.into(), slant.into());
@@ -459,7 +471,8 @@ fn add_run(
 ) {
     if let Some(text) = style.text.get(entity).cloned() {
         if !text.is_empty() {
-            let fallback_font = resolve_font(style, entity, &mut text_context.font_collection);
+            let fallback_font =
+                resolve_font(style, tree, entity, &mut text_context.font_collection);
             let run_paint = build_run_paint(style, entity);
 
             let byte_start = acc.text.len();
@@ -472,7 +485,7 @@ fn add_run(
                 .get_resolved(entity, &style.custom_font_size_props)
                 .and_then(|size| size.0.to_px())
                 .unwrap_or(16.0);
-            let layout_style = parley_run_style(style, entity, layout_font_size);
+            let layout_style = parley_run_style(style, tree, entity, layout_font_size);
             acc.style_ranges.push(ParleyStyleRange {
                 range: byte_start..byte_end,
                 style: layout_style,
@@ -482,7 +495,7 @@ fn add_run(
                     .map(|wrap| if *wrap { TextWrapMode::Wrap } else { TextWrapMode::NoWrap }),
             });
 
-            let run_style = parley_run_style(style, entity, fallback_font.size());
+            let run_style = parley_run_style(style, tree, entity, fallback_font.size());
             let font_runs = shape_run_with_parley(
                 text_context,
                 text.as_str(),
@@ -531,13 +544,14 @@ fn add_run(
 pub(crate) fn pre_shaped_from_editor_layout(
     entity: Entity,
     style: &Style,
+    tree: &Tree<Entity>,
     text: &str,
     layout: &Layout<[u8; 4]>,
     text_context: &mut TextContext,
 ) -> PreShapedText {
     let text_align = resolve_text_align(style, entity);
 
-    let fallback_font = resolve_font(style, entity, &mut text_context.font_collection);
+    let fallback_font = resolve_font(style, tree, entity, &mut text_context.font_collection);
     let paint = build_run_paint(style, entity);
 
     let mut runs: Vec<PreShapedRun> = Vec::new();
@@ -598,6 +612,7 @@ pub(crate) fn pre_shaped_from_editor_layout(
 pub(crate) fn apply_editor_style(
     entity: Entity,
     style: &Style,
+    tree: &Tree<Entity>,
     editor: &mut parley::editing::PlainEditor<[u8; 4]>,
 ) {
     let font_size = style
@@ -605,7 +620,7 @@ pub(crate) fn apply_editor_style(
         .get_resolved(entity, &style.custom_font_size_props)
         .and_then(|size| size.0.to_px())
         .unwrap_or(16.0);
-    let run_style = parley_run_style(style, entity, font_size);
+    let run_style = parley_run_style(style, tree, entity, font_size);
 
     let family: FontFamily<'static> = FontFamily::from(run_style.family_css.as_str()).into_owned();
 
@@ -644,7 +659,7 @@ pub fn build_pre_shaped_text(
     }
 
     let parley_layout =
-        build_parley_layout(entity, style, &acc.text, &acc.style_ranges, text_context);
+        build_parley_layout(entity, style, tree, &acc.text, &acc.style_ranges, text_context);
 
     PreShapedText { runs: acc.runs, text: acc.text, text_align, max_lines, parley_layout }
 }
@@ -653,6 +668,7 @@ pub fn build_pre_shaped_text(
 mod tests {
     use parley::editing::PlainEditor;
     use skia_safe::{FontMgr, textlayout::FontCollection};
+    use vizia_id::GenerationalId;
 
     use super::{ParleyStyleRange, build_parley_layout, parley_run_style, typeface_for_font_data};
     use crate::text::TextContext;
@@ -735,16 +751,17 @@ mod tests {
         let mut style = Style::default();
         style.dpi_factor = 1.0;
         let entity = Entity::root();
+        let tree = crate::tree::Tree::new();
         let text = "MMMMMMMM";
 
-        let base_layout =
-            build_parley_layout(entity, &style, text, &[], &mut tc).calculate_content_widths();
+        let base_layout = build_parley_layout(entity, &style, &tree, text, &[], &mut tc)
+            .calculate_content_widths();
 
-        let mut span_style = parley_run_style(&style, entity, 16.0);
+        let mut span_style = parley_run_style(&style, &tree, entity, 16.0);
         span_style.font_size = 40.0;
         let style_range =
             ParleyStyleRange { range: 0..text.len(), style: span_style, text_wrap_mode: None };
-        let span_layout = build_parley_layout(entity, &style, text, &[style_range], &mut tc)
+        let span_layout = build_parley_layout(entity, &style, &tree, text, &[style_range], &mut tc)
             .calculate_content_widths();
 
         assert!(
@@ -753,5 +770,23 @@ mod tests {
             base_layout.max,
             span_layout.max
         );
+    }
+
+    #[test]
+    fn parley_style_resolves_relative_font_weight() {
+        use crate::prelude::*;
+
+        let mut cx = Context::default();
+        cx.add_stylesheet(".parent { font-weight: 400; } .child { font-weight: bolder; }")
+            .unwrap();
+        let mut child = Entity::null();
+        VStack::new(&mut cx, |cx| {
+            child = Label::new(cx, "text").class("child").entity();
+        })
+        .class("parent");
+        crate::systems::style_system(&mut cx);
+
+        let run_style = parley_run_style(&cx.style, &cx.tree, child, 16.0);
+        assert_eq!(run_style.font_weight, parley::FontWeight::new(700.0));
     }
 }
