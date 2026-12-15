@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 
-use comrak::nodes::{Ast, NodeValue};
+use comrak::nodes::{Ast, ListDelimType, ListType, NodeList, NodeValue};
 use comrak::{Arena, Options, parse_document};
 
 use crate::prelude::*;
@@ -102,10 +102,15 @@ fn parse_node<'a>(
             .class("strikethrough");
         }
 
-        NodeValue::List(_list) => {
+        NodeValue::List(list) => {
+            let list = *list;
             VStack::new(cx, |cx| {
-                for child in node.children() {
-                    parse_node(cx, child, list_level);
+                for (index, child) in node.children().enumerate() {
+                    if matches!(&child.data.borrow().value, NodeValue::Item(_)) {
+                        render_list_item(cx, child, list_level, list_marker(list, index));
+                    } else {
+                        parse_node(cx, child, list_level);
+                    }
                 }
             })
             .height(Auto)
@@ -113,18 +118,7 @@ fn parse_node<'a>(
         }
 
         NodeValue::Item(_list) => {
-            HStack::new(cx, |cx| {
-                Label::new(cx, "\u{2022} ").width(Auto);
-                VStack::new(cx, |cx| {
-                    for child in node.children() {
-                        parse_node(cx, child, list_level + 1);
-                    }
-                })
-                .height(Auto);
-            })
-            .class("li")
-            .alignment(Alignment::TopLeft)
-            .height(Auto);
+            render_list_item(cx, node, list_level, "\u{2022} ".to_string());
         }
 
         NodeValue::Code(code) => {
@@ -200,5 +194,58 @@ fn parse_node<'a>(
         }
 
         _ => {}
+    }
+}
+
+fn list_marker(list: NodeList, item_index: usize) -> String {
+    match list.list_type {
+        ListType::Bullet => "\u{2022} ".to_string(),
+        ListType::Ordered => {
+            let delimiter = match list.delimiter {
+                ListDelimType::Period => '.',
+                ListDelimType::Paren => ')',
+            };
+            format!("{}{delimiter} ", list.start + item_index)
+        }
+    }
+}
+
+fn render_list_item<'a>(
+    cx: &mut Context,
+    node: &'a comrak::arena_tree::Node<'a, RefCell<Ast>>,
+    list_level: usize,
+    marker: String,
+) {
+    HStack::new(cx, |cx| {
+        Label::new(cx, marker).width(Auto);
+        VStack::new(cx, |cx| {
+            for child in node.children() {
+                parse_node(cx, child, list_level + 1);
+            }
+        })
+        .height(Auto);
+    })
+    .class("li")
+    .alignment(Alignment::TopLeft)
+    .height(Auto);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ordered_list_markers_preserve_start_and_delimiter() {
+        let period_list = NodeList {
+            list_type: ListType::Ordered,
+            start: 3,
+            delimiter: ListDelimType::Period,
+            ..Default::default()
+        };
+        let paren_list = NodeList { delimiter: ListDelimType::Paren, ..period_list };
+
+        assert_eq!(list_marker(period_list, 0), "3. ");
+        assert_eq!(list_marker(period_list, 1), "4. ");
+        assert_eq!(list_marker(paren_list, 0), "3) ");
     }
 }

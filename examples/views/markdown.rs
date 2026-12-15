@@ -32,6 +32,14 @@ continues the same paragraph on the next line.
     - This is a third-level item.
 - The list continues after nested items.
 
+## Ordered lists
+
+3. Ordered lists keep their starting number.
+4. The following items continue numbering.
+
+1) Parenthesized markers are supported too.
+2) Their delimiter is preserved.
+
 ## Code
 
 Here is a fenced code block with a language tag:
