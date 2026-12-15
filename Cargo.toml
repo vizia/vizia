@@ -33,6 +33,7 @@ vizia_baseview = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 
 [dev-dependencies]
+open.workspace = true
 jiff.workspace = true
 log.workspace = true
 fern.workspace = true
@@ -389,7 +390,7 @@ required-features = ["winit", "markdown"]
 [[example]]
 name = "rich_text"
 path = "examples/rich_text.rs"
-required-features = ["winit", "markdown"]
+required-features = ["winit"]
 
 [[example]]
 name = "multiwindow"
