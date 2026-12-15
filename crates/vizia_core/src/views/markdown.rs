@@ -58,7 +58,7 @@ fn parse_node<'a>(
 ) {
     match &node.data.borrow().value {
         NodeValue::Paragraph => {
-            render_paragraph(cx, node, list_level);
+            render_inline_content(cx, node, list_level, "p", None);
         }
 
         NodeValue::BlockQuote => {
@@ -82,12 +82,7 @@ fn parse_node<'a>(
         }
 
         NodeValue::Heading(heading) => {
-            Label::rich(cx, "", |cx| {
-                for child in node.children() {
-                    parse_node(cx, child, list_level);
-                }
-            })
-            .class(match heading.level {
+            let class = match heading.level {
                 1 => "h1",
                 2 => "h2",
                 3 => "h3",
@@ -95,38 +90,20 @@ fn parse_node<'a>(
                 5 => "h5",
                 6 => "h6",
                 _ => "h6",
-            });
+            };
+            render_inline_content(cx, node, list_level, class, None);
         }
 
         NodeValue::Text(text) => {
             TextSpan::new(cx, text, |_| {}).class("span");
         }
 
-        NodeValue::Emph => {
-            TextSpan::new(cx, "", |cx| {
+        NodeValue::Emph | NodeValue::Strong | NodeValue::Strikethrough | NodeValue::Link(_) => {
+            render_inline_wrapper(cx, node, |cx| {
                 for child in node.children() {
                     parse_node(cx, child, list_level);
                 }
-            })
-            .class("emph");
-        }
-
-        NodeValue::Strong => {
-            TextSpan::new(cx, "", |cx| {
-                for child in node.children() {
-                    parse_node(cx, child, list_level);
-                }
-            })
-            .class("strong");
-        }
-
-        NodeValue::Strikethrough => {
-            TextSpan::new(cx, "", |cx| {
-                for child in node.children() {
-                    parse_node(cx, child, list_level);
-                }
-            })
-            .class("strikethrough");
+            });
         }
 
         NodeValue::List(list) => {
@@ -187,21 +164,6 @@ fn parse_node<'a>(
             .show_vertical_scrollbar(false)
             .height(Auto)
             .width(Stretch(1.0));
-        }
-
-        NodeValue::Link(link) => {
-            let url = link.url.clone();
-            TextSpan::new(cx, "", |cx| {
-                for child in node.children() {
-                    parse_node(cx, child, list_level);
-                }
-            })
-            .cursor(CursorIcon::Hand)
-            .pointer_events(PointerEvents::Auto)
-            .on_press(move |_| {
-                open::that(url.as_str()).unwrap();
-            })
-            .class("link");
         }
 
         NodeValue::SoftBreak => {
@@ -267,14 +229,7 @@ fn render_table_cell<'a>(
     list_level: usize,
     alignment: TableAlignment,
 ) {
-    Label::rich(cx, "", |cx| {
-        for child in node.children() {
-            parse_node(cx, child, list_level);
-        }
-    })
-    .class("table-cell")
-    .width(Stretch(1.0))
-    .text_align(text_alignment(alignment));
+    render_inline_content(cx, node, list_level, "table-cell", Some(text_alignment(alignment)));
 }
 
 fn text_alignment(alignment: TableAlignment) -> TextAlign {
@@ -329,48 +284,150 @@ fn highlight_code(language: &str, code: &str) -> Vec<(String, Color)> {
     spans
 }
 
-fn render_paragraph<'a>(
+type MarkdownNode<'a> = comrak::arena_tree::Node<'a, RefCell<Ast>>;
+
+struct InlinePart<'a> {
+    node: &'a MarkdownNode<'a>,
+    wrappers: Vec<&'a MarkdownNode<'a>>,
+}
+
+fn contains_image<'a>(node: &'a MarkdownNode<'a>) -> bool {
+    matches!(node.data.borrow().value, NodeValue::Image(_)) || node.children().any(contains_image)
+}
+
+fn collect_inline_parts<'a>(
+    node: &'a MarkdownNode<'a>,
+    wrappers: &mut Vec<&'a MarkdownNode<'a>>,
+    parts: &mut Vec<InlinePart<'a>>,
+) {
+    if matches!(node.data.borrow().value, NodeValue::Image(_)) || !contains_image(node) {
+        parts.push(InlinePart { node, wrappers: wrappers.clone() });
+    } else {
+        wrappers.push(node);
+        for child in node.children() {
+            collect_inline_parts(child, wrappers, parts);
+        }
+        wrappers.pop();
+    }
+}
+
+fn render_inline_wrapper<'a>(
     cx: &mut Context,
-    node: &'a comrak::arena_tree::Node<'a, RefCell<Ast>>,
+    node: &'a MarkdownNode<'a>,
+    children: impl Fn(&mut Context),
+) {
+    match &node.data.borrow().value {
+        NodeValue::Emph => {
+            TextSpan::new(cx, "", children).class("emph");
+        }
+        NodeValue::Strong => {
+            TextSpan::new(cx, "", children).class("strong");
+        }
+        NodeValue::Strikethrough => {
+            TextSpan::new(cx, "", children).class("strikethrough");
+        }
+        NodeValue::Link(link) => {
+            let url = link.url.clone();
+            TextSpan::new(cx, "", children)
+                .cursor(CursorIcon::Hand)
+                .pointer_events(PointerEvents::Auto)
+                .on_press(move |_| {
+                    open::that(url.as_str()).unwrap();
+                })
+                .class("link");
+        }
+        _ => children(cx),
+    }
+}
+
+fn render_inline_content<'a>(
+    cx: &mut Context,
+    node: &'a MarkdownNode<'a>,
     list_level: usize,
+    class: &'static str,
+    alignment: Option<TextAlign>,
 ) {
     let children = node.children().collect::<Vec<_>>();
-    if !children.iter().any(|child| matches!(&child.data.borrow().value, NodeValue::Image(_))) {
-        render_inline_label(cx, &children, list_level);
+    if !children.iter().any(|child| contains_image(child)) {
+        let parts = children
+            .into_iter()
+            .map(|node| InlinePart { node, wrappers: Vec::new() })
+            .collect::<Vec<_>>();
+        render_inline_label(cx, &parts, list_level, class, alignment);
         return;
     }
 
+    let mut parts = Vec::new();
+    for child in children {
+        collect_inline_parts(child, &mut Vec::new(), &mut parts);
+    }
+
     VStack::new(cx, |cx| {
-        let mut inline_nodes = Vec::new();
-        for child in children {
-            if matches!(&child.data.borrow().value, NodeValue::Image(_)) {
-                if !inline_nodes.is_empty() {
-                    render_inline_label(cx, &inline_nodes, list_level);
-                    inline_nodes.clear();
+        let mut text_parts = Vec::new();
+        for part in &parts {
+            if let NodeValue::Image(image) = &part.node.data.borrow().value {
+                if !text_parts.is_empty() {
+                    render_inline_label(cx, &text_parts, list_level, class, alignment);
+                    text_parts.clear();
                 }
-                parse_node(cx, child, list_level);
+                let link = part.wrappers.iter().rev().find_map(|wrapper| {
+                    match &wrapper.data.borrow().value {
+                        NodeValue::Link(link) => Some(link.url.clone()),
+                        _ => None,
+                    }
+                });
+                let image_view = Image::new(cx, image.url.clone()).name(image_alt_text(part.node));
+                if let Some(url) = link {
+                    image_view
+                        .role(Role::Link)
+                        .navigable(true)
+                        .cursor(CursorIcon::Hand)
+                        .pointer_events(PointerEvents::Auto)
+                        .on_press(move |_| {
+                            open::that(url.as_str()).unwrap();
+                        });
+                }
             } else {
-                inline_nodes.push(child);
+                text_parts.push(InlinePart { node: part.node, wrappers: part.wrappers.clone() });
             }
         }
-        if !inline_nodes.is_empty() {
-            render_inline_label(cx, &inline_nodes, list_level);
+        if !text_parts.is_empty() {
+            render_inline_label(cx, &text_parts, list_level, class, alignment);
         }
     })
+    .width(Stretch(1.0))
     .height(Auto);
 }
 
 fn render_inline_label<'a>(
     cx: &mut Context,
-    nodes: &[&'a comrak::arena_tree::Node<'a, RefCell<Ast>>],
+    parts: &[InlinePart<'a>],
     list_level: usize,
+    class: &'static str,
+    alignment: Option<TextAlign>,
 ) {
-    Label::rich(cx, "", |cx| {
-        for child in nodes {
-            parse_node(cx, child, list_level);
+    let label = Label::rich(cx, "", |cx| {
+        for part in parts {
+            render_wrapped_inline(cx, part.node, &part.wrappers, list_level);
         }
     })
-    .class("p");
+    .class(class);
+    if let Some(alignment) = alignment {
+        label.width(Stretch(1.0)).text_align(alignment);
+    }
+}
+
+fn render_wrapped_inline<'a>(
+    cx: &mut Context,
+    node: &'a MarkdownNode<'a>,
+    wrappers: &[&'a MarkdownNode<'a>],
+    list_level: usize,
+) {
+    if let Some((wrapper, rest)) = wrappers.split_first() {
+        render_inline_wrapper(cx, wrapper, |cx| render_wrapped_inline(cx, node, rest, list_level));
+    } else {
+        parse_node(cx, node, list_level);
+    }
 }
 
 fn image_alt_text<'a>(node: &'a comrak::arena_tree::Node<'a, RefCell<Ast>>) -> String {
@@ -487,6 +544,48 @@ mod tests {
         let image = paragraph.children().next().expect("image node");
 
         assert_eq!(image_alt_text(image), "a bold image");
+    }
+
+    #[test]
+    fn formatted_images_are_laid_out_and_linked_images_are_interactive() {
+        for document in [
+            "before *emphasis ![alt](image.png) after* end",
+            "# before *emphasis ![alt](image.png) after* end",
+            "| heading |\n| --- |\n| before *emphasis ![alt](image.png) after* end |",
+            "before [![alt](image.png)](https://example.com) end",
+        ] {
+            let mut cx = Context::default();
+            let markdown = Markdown::new(&mut cx, document).entity();
+            let entities = TreeIterator::subtree(&cx.tree, markdown).collect::<Vec<_>>();
+            let image = *entities
+                .iter()
+                .find(|entity| cx.style.name.get(**entity).is_some_and(|name| name == "alt"))
+                .expect("image with alt text");
+            let parent = cx.tree.get_parent(image).expect("image parent");
+            assert_ne!(cx.style.text_span.get(parent), Some(&true), "{document}");
+
+            let before = entities
+                .iter()
+                .position(|entity| {
+                    cx.style.text.get(*entity).is_some_and(|text| text.contains("before"))
+                })
+                .expect("text before image");
+            let after = entities
+                .iter()
+                .position(|entity| {
+                    cx.style.text.get(*entity).is_some_and(|text| text.contains("end"))
+                })
+                .expect("text after image");
+            let image_index = entities.iter().position(|entity| *entity == image).unwrap();
+            assert!(before < image_index && image_index < after, "{document}");
+
+            if document.contains("https://example.com") {
+                assert_eq!(cx.style.role.get(image), Some(&Role::Link));
+                assert!(cx.models.get(&image).is_some_and(|models| {
+                    models.contains_key(&std::any::TypeId::of::<crate::modifiers::ActionsModel>())
+                }));
+            }
+        }
     }
 
     #[test]

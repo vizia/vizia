@@ -74,7 +74,7 @@ Bare URLs such as https://vizia.dev and email addresses like hello@example.com a
 
 ## Images
 
-![A sample hut from the local example assets](examples/resources/images/sample-hut-400x300.png)
+[![A sample hut from the local example assets](examples/resources/images/sample-hut-400x300.png)](https://github.com/vizia/vizia)
 
 ## Tables
 
