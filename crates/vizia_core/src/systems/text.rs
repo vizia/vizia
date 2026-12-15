@@ -59,6 +59,9 @@ pub(crate) fn text_layout_system(cx: &mut Context) {
     let dirty_entities = std::mem::take(&mut cx.style.text_layout);
     let mut redraw_entities = Vec::new();
     for entity in dirty_entities {
+        if cx.text_context.plain_editors.contains(entity) {
+            continue;
+        }
         if let Some(shaped) = cx.text_context.text_shaped.get_mut(entity) {
             let bounds = cx.cache.get_bounds(entity);
             let mut padding_left = cx

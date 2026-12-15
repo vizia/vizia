@@ -1764,6 +1764,39 @@ mod tests {
     }
 
     #[test]
+    fn long_word_textbox_drawing_keeps_editor_line_breaks_after_layout() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        let entity = Textbox::new_multiline(
+            &mut cx,
+            Signal::new("supercalifragilisticexpialidocious short next".to_string()),
+            true,
+        )
+        .width(Pixels(55.0))
+        .height(Pixels(120.0))
+        .entity();
+        crate::systems::binding_system(&mut cx);
+        let mut backend = crate::backend::BackendContext::new(cx);
+        backend.set_window_size(Entity::root(), 300.0, 150.0);
+        backend.process_style_updates();
+        backend.process_visual_updates();
+        EventManager::new().flush_events(&mut backend.0, |_| {});
+        backend.0.style.needs_relayout(entity);
+        backend.process_visual_updates();
+
+        let mut driver = backend.0.text_context.editor_driver(entity).unwrap();
+        let expected = driver.layout().lines().map(|line| line.text_range()).collect::<Vec<_>>();
+        drop(driver);
+        let shaped = backend.0.text_context.text_shaped.get(entity).unwrap();
+        assert!(shaped.min_intrinsic_width() > 55.0);
+        assert!(expected.len() > 1);
+        let actual = shaped.pre_shaped.parley_layout.lines()
+            .map(|line| line.text_range())
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
     fn textbox_overflow_is_restored_after_editing() {
         for wrapped in [false, true] {
             let mut cx = Context::new();

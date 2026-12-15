@@ -242,6 +242,15 @@ impl ShapedText {
         self.min_intrinsic_width
     }
 
+    pub(crate) fn measured_height(&self, width: f32) -> f32 {
+        let mut layout = self.pre_shaped.parley_layout.clone();
+        layout.break_all_lines(Some(width.max(0.0)));
+        let max_lines = self.pre_shaped.max_lines.unwrap_or(usize::MAX).max(1);
+        layout.lines().take(max_lines).last()
+            .map(|line| line.metrics().block_max_coord)
+            .unwrap_or(0.0)
+    }
+
     /// Number of laid-out lines.
     #[inline]
     pub fn line_count(&self) -> usize {

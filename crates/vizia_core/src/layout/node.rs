@@ -105,6 +105,7 @@ impl Node for Entity {
         width: Option<f32>,
         height: Option<f32>,
     ) -> Option<(f32, f32)> {
+        let is_editor = sublayout.text_context.plain_editors.contains(*self);
         if let Some(shaped) = sublayout.text_context.text_shaped.get_mut(*self) {
             // // If the width is known use that, else use 0 for wrapping text or 999999 for non-wrapping text.
             // let max_width = if let Some(width) = width {
@@ -126,7 +127,9 @@ impl Node for Entity {
             //     f32::MAX
             // };
 
-            shaped.layout(f32::MAX);
+            if !is_editor {
+                shaped.layout(f32::MAX);
+            }
 
             let padding_left = store
                 .padding_left
@@ -219,9 +222,13 @@ impl Node for Entity {
                 text_width
             };
 
-            shaped.layout(text_width);
-
-            let text_height = if let Some(height) = height { height } else { shaped.height() };
+            let measured_height = if is_editor {
+                shaped.measured_height(text_width)
+            } else {
+                shaped.layout(text_width);
+                shaped.height()
+            };
+            let text_height = if let Some(height) = height { height } else { measured_height };
 
             let width =
                 if let Some(width) = width { width } else { text_width.round() + child_space_x };
