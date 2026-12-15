@@ -688,6 +688,7 @@ pub fn build_pre_shaped_text(
     let mut typefaces = collect_typefaces(&parley_layout, text_context);
     let ellipsis_layout =
         build_ellipsis_layout(entity, style, tree, text_context, &mut typefaces);
+    let is_rtl = parley_layout.is_rtl();
 
     PreShapedText {
         render_styles: acc.render_styles,
@@ -697,7 +698,7 @@ pub fn build_pre_shaped_text(
         text_align,
         max_lines,
         ellipsis_layout,
-        is_rtl: resolved_text_direction(style, entity) == crate::style::Direction::RightToLeft,
+        is_rtl,
         parley_layout,
     }
 }
@@ -990,6 +991,28 @@ mod tests {
         let red = runs.iter().position(|run| run.paint.color() == skia_safe::Color::RED).unwrap();
         assert!(runs[blue].x_offset < runs[red].x_offset);
         assert!(blue < red);
+    }
+
+    #[test]
+    fn auto_direction_rich_ellipsis_uses_assembled_text() {
+        use crate::prelude::*;
+
+        let mut cx = Context::default();
+        let label = Label::rich(&mut cx, "", |cx| {
+            TextSpan::new(cx, "\u{05d0}\u{05d1}\u{05d2} \u{05d3}\u{05d4}\u{05d5}", |_| {});
+        })
+        .direction(Direction::Auto)
+        .text_wrap(false)
+        .text_overflow(TextOverflow::Ellipsis)
+        .entity();
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        let pre = super::build_pre_shaped_text(label, &mut cx.style, &cx.tree, &mut cx.text_context);
+        assert!(pre.parley_layout.is_rtl());
+        let mut shaped = crate::text::shaped_text::ShapedText::new(pre);
+        shaped.layout(35.0);
+        let ellipsis = shaped.line_ellipsis[0].as_ref().expect("text should be truncated");
+        assert!(ellipsis.marker_x <= ellipsis.clip_start);
     }
 
     #[test]
