@@ -166,11 +166,11 @@ fn parse_node<'a>(
         }
 
         NodeValue::SoftBreak => {
-            TextSpan::new(cx, "\n", |cx| {
-                for child in node.children() {
-                    parse_node(cx, child, list_level);
-                }
-            });
+            TextSpan::new(cx, " ", |_| {});
+        }
+
+        NodeValue::LineBreak => {
+            TextSpan::new(cx, "\n", |_| {});
         }
 
         NodeValue::Table(_table) => {

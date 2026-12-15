@@ -10,8 +10,9 @@ fn main() -> Result<(), ApplicationError> {
 # Markdown in Vizia
 
 Markdown is rendered as rich text inside the view. This paragraph demonstrates *emphasis*,
-**strong text**, ~~strikethrough~~, and `inline code`. A soft line break
-continues the same paragraph on the next line.
+**strong text**, ~~strikethrough~~, and `inline code`. A soft source newline is rendered as a
+space. A hard line break ends the source line with a backslash:\
+This continues the same paragraph on a new rendered line.
 
 ## Headings
 
