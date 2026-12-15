@@ -79,7 +79,7 @@ fn main() -> Result<(), ApplicationError> {
                     .class("inline-link")
                     .pointer_events(PointerEvents::Auto)
                     .cursor(CursorIcon::Hand)
-.navigable(true)
+                    .navigable(true)
                     .role(Role::Link)
                     .name("the Vizia repository on GitHub")
                     .on_press(|_| {
