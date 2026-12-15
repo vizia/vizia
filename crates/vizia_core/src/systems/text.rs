@@ -7,7 +7,7 @@ use crate::{cache::CachedData, prelude::*};
 
 pub(crate) fn text_system(cx: &mut Context) {
     let _scope = crate::profiling::scope("text_system");
-    if cx.style.text.is_empty() {
+    if cx.style.text.is_empty() && cx.style.editor_text_direction.is_empty() {
         // With no text there is nothing to build, and text set later marks its own entity, so the
         // marks are dropped here rather than walked in the first frame that has text.
         cx.style.text_construction.clear();
@@ -22,10 +22,6 @@ pub(crate) fn text_system(cx: &mut Context) {
 
     let dirty_entities = std::mem::take(&mut cx.style.text_construction);
     for entity in dirty_entities {
-        // `Textbox` mirrors its content into `cx.style.text` (see `push_editor_text_and_rebuild`
-        // in views/textbox.rs) purely so `resolved_text_direction`/`resolve_text_align` can
-        // auto-detect RTL content; it must still take the `PlainEditor` path below rather than
-        // the generic label-shaping path, so check `plain_editors` first.
         if cx.text_context.plain_editors.contains(entity) {
             // Refresh paint immediately; the view also needs to reapply layout styles even when
             // its bounds have not changed.

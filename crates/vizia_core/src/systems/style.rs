@@ -1093,7 +1093,7 @@ fn link_style_data(
         should_redraw = true;
         // A paragraph takes its text align from the alignment of its own view. Reflowing a view
         // without text would only rebuild the paragraphs below it, which don't read it.
-        should_reflow |= style.text.contains(entity);
+        should_reflow |= style.has_text(entity);
     }
 
     if style.wrap.link(entity, matched_rules) {

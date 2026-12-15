@@ -276,6 +276,7 @@ where
             let mut editor = PlainEditor::new(font_size);
             apply_editor_style(entity, &cx.style, &cx.tree, &mut editor);
             cx.text_context.plain_editors.insert(entity, editor);
+            cx.style.set_editor_text_direction(&cx.tree, entity, "");
 
             cx.add_listener(move |textbox: &mut Self, cx, event| {
                 let flag: bool = textbox.edit;
@@ -359,15 +360,8 @@ where
         let entity = cx.current;
         let width = self.last_width.get().unwrap_or(f32::MAX);
 
-        // Peek at the post-edit text (without forcing a layout pass yet) and mirror it into
-        // `cx.style.text` so `resolved_text_direction`/`resolve_text_align` auto-detect against
-        // up-to-date content, not last frame's.
-        let Some(peek_text) =
-            cx.text_context.plain_editors.get(entity).map(|e| e.raw_text().to_string())
-        else {
-            return;
-        };
-        cx.style.set_text(cx.tree, entity, peek_text);
+        let Some(editor) = cx.text_context.plain_editors.get(entity) else { return };
+        cx.style.set_editor_text_direction(cx.tree, entity, editor.raw_text());
 
         // Text edits don't necessarily go through `sync_editor_layout`, so a paste that flips
         // the auto-detected direction/alignment must
@@ -1325,10 +1319,7 @@ fn push_editor_text_and_rebuild(
         }
     }
 
-    // The editor's actual content lives in the parley buffer, not `style.text`, but
-    // `resolved_text_direction`/`resolve_text_align` read `style.text` to auto-detect RTL
-    // content, so keep it mirrored here.
-    cx.style.set_text(&cx.tree, entity, display.to_string());
+    cx.style.set_editor_text_direction(&cx.tree, entity, display);
     let align = resolve_parley_alignment(&cx.style, entity);
 
     if let Some(mut driver) = cx.text_context.editor_driver(entity) {
@@ -1612,6 +1603,7 @@ mod tests {
         let entity = Textbox::new(&mut cx, value).class("item").direction(Direction::Auto).entity();
         crate::systems::binding_system(&mut cx);
         crate::systems::style_system(&mut cx);
+        assert!(cx.style.text.is_empty());
         assert_eq!(cx.style.width.get(entity), Some(&Units::Pixels(10.0)));
 
         value.set("\u{05d0}".to_string());
@@ -1624,6 +1616,79 @@ mod tests {
         EventManager::new().flush_events(&mut cx, |_| {});
         crate::systems::style_system(&mut cx);
         assert_eq!(cx.style.width.get(entity), Some(&Units::Pixels(10.0)));
+    }
+
+    #[test]
+    fn auto_direction_tracks_displayed_placeholder_mask_and_preedit() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        cx.add_stylesheet(".item { width: 10px; } .item:dir(rtl) { width: 20px; }").unwrap();
+        let value = Signal::new(String::new());
+        let mask = Signal::new(Some('*'));
+        let entity = Textbox::new(&mut cx, value)
+            .placeholder("\u{05d0}")
+            .mask_char(mask)
+            .class("item")
+            .direction(Direction::Auto)
+            .entity();
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        assert!(cx.style.text.is_empty());
+        assert_eq!(cx.style.width.get(entity), Some(&Units::Pixels(20.0)));
+
+        value.set("\u{05d1}".to_string());
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        assert_eq!(cx.text_context.plain_editors.get(entity).unwrap().raw_text(), "*");
+        assert_eq!(cx.style.width.get(entity), Some(&Units::Pixels(10.0)));
+
+        mask.set(None);
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        assert_eq!(cx.style.width.get(entity), Some(&Units::Pixels(20.0)));
+
+        cx.emit_to(entity, TextEvent::Clear);
+        cx.emit_to(entity, TextEvent::UpdatePreedit("abc".into(), Some((3, 3))));
+        EventManager::new().flush_events(&mut cx, |_| {});
+        crate::systems::style_system(&mut cx);
+        assert_eq!(cx.style.width.get(entity), Some(&Units::Pixels(10.0)));
+
+        cx.emit_to(entity, TextEvent::ClearPreedit);
+        EventManager::new().flush_events(&mut cx, |_| {});
+        crate::systems::style_system(&mut cx);
+        assert_eq!(cx.style.width.get(entity), Some(&Units::Pixels(20.0)));
+        assert!(cx.style.text.is_empty());
+    }
+
+    #[test]
+    fn editor_direction_is_cached_before_auto_and_restyles_dependents() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        cx.add_stylesheet(".other { width: 10px; } .item:dir(rtl) + .other { width: 20px; }")
+            .unwrap();
+        let value = Signal::new("left".to_string());
+        let direction = Signal::new(Direction::LeftToRight);
+        let mut other = Entity::null();
+        VStack::new(&mut cx, |cx| {
+            Textbox::new(cx, value).class("item").direction(direction);
+            other = Element::new(cx).class("other").entity();
+        });
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        assert_eq!(cx.style.width.get(other), Some(&Units::Pixels(10.0)));
+
+        value.set("\u{05d0}".to_string());
+        crate::systems::binding_system(&mut cx);
+        direction.set(Direction::Auto);
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        assert_eq!(cx.style.width.get(other), Some(&Units::Pixels(20.0)));
+
+        value.set("left".to_string());
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        assert_eq!(cx.style.width.get(other), Some(&Units::Pixels(10.0)));
+        assert!(cx.style.text.is_empty());
     }
 
     #[test]
@@ -1748,6 +1813,7 @@ mod tests {
             .entity();
         crate::systems::binding_system(&mut cx);
         crate::systems::style_system(&mut cx);
+        assert!(cx.style.text.is_empty());
         crate::systems::text_system(&mut cx);
         EventManager::new().flush_events(&mut cx, |_| {});
 
@@ -1791,6 +1857,47 @@ mod tests {
         EventManager::new().flush_events(&mut cx, |_| {});
         assert!(cx.text_context.editor_driver(entity).unwrap().layout().is_rtl());
         assert!(cx.text_context.text_shaped.get(entity).unwrap().pre_shaped.parley_layout.is_rtl());
+    }
+
+    #[test]
+    fn editor_only_alignment_changes_rebuild_text() {
+        for inline in [false, true] {
+            let mut cx = Context::new();
+            cx.windows.insert(Entity::root(), Default::default());
+            cx.add_stylesheet(".right { alignment: right; }").unwrap();
+            let right = Signal::new(false);
+            let alignment = Signal::new(Alignment::Left);
+            let textbox = Textbox::new(&mut cx, Signal::new("text".to_string()))
+                .width(Pixels(200.0))
+                .height(Pixels(40.0));
+            let entity = if inline {
+                textbox.alignment(alignment).entity()
+            } else {
+                textbox.toggle_class("right", right).entity()
+            };
+            crate::systems::binding_system(&mut cx);
+            let mut backend = crate::backend::BackendContext::new(cx);
+            backend.set_window_size(Entity::root(), 300.0, 150.0);
+            backend.process_style_updates();
+            backend.process_visual_updates();
+            EventManager::new().flush_events(&mut backend.0, |_| {});
+            assert!(backend.0.style.text.is_empty());
+            let mut driver = backend.0.text_context.editor_driver(entity).unwrap();
+            assert!(driver.layout().lines().next().unwrap().metrics().offset.abs() < 0.01);
+            drop(driver);
+
+            if inline {
+                alignment.set(Alignment::Right);
+            } else {
+                right.set(true);
+            }
+            crate::systems::binding_system(&mut backend.0);
+            backend.process_style_updates();
+            backend.process_visual_updates();
+            EventManager::new().flush_events(&mut backend.0, |_| {});
+            let mut driver = backend.0.text_context.editor_driver(entity).unwrap();
+            assert!(driver.layout().lines().next().unwrap().metrics().offset > 100.0);
+        }
     }
 
     #[test]

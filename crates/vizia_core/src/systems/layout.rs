@@ -78,7 +78,7 @@ pub(crate) fn layout_system(cx: &mut Context) {
         // Padding can move a view's text without changing the view's own bounds, and only a change
         // of bounds marks the text for layout below.
         for entity in &cx.style.relayout {
-            if cx.style.text.contains(*entity) {
+            if cx.style.has_text(*entity) {
                 cx.style.text_layout.insert(*entity);
             }
         }
@@ -179,10 +179,7 @@ pub(crate) fn layout_system(cx: &mut Context) {
             if let Some(geo) = cx.cache.geo_changed.get(entity).copied() {
                 hover_geometry_affected |= hover_geometry_changed(entity, *cx.hovered, geo);
 
-                // `Textbox` mirrors its content into `cx.style.text` purely for RTL
-                // auto-detection (see `resolved_text_direction`); its actual glyph layout is
-                // driven by `PlainEditor` via `sync_editor_layout`, so exclude it here to avoid
-                // the generic label text-layout pass fighting over `text_shaped`.
+                // Textbox glyph layout is driven by its editor rather than the label layout pass.
                 if !geo.is_empty()
                     && cx.style.text.contains(entity)
                     && !cx.text_context.plain_editors.contains(entity)

@@ -250,7 +250,7 @@ pub trait LayoutModifiers: internal::Modifiable {
 
             // A paragraph takes its text align from the alignment of its own view. Reflowing a
             // view without text would only rebuild the paragraphs below it, which don't read it.
-            if cx.style.text.contains(entity) {
+            if cx.style.has_text(entity) {
                 cx.style.needs_text_update(entity);
             }
         });
@@ -262,7 +262,7 @@ pub trait LayoutModifiers: internal::Modifiable {
         /// Set the text direction of the view.
         direction,
         Direction,
-        SystemFlags::RELAYOUT | SystemFlags::REFLOW
+        SystemFlags::RELAYOUT | SystemFlags::REFLOW | SystemFlags::RESTYLE
     );
 
     modifier!(
