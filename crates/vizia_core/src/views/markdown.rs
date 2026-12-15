@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 
-use comrak::nodes::{Ast, ListDelimType, ListType, NodeList, NodeValue};
+use comrak::nodes::{Ast, ListDelimType, ListType, NodeList, NodeTaskItem, NodeValue};
 use comrak::{Arena, Options, parse_document};
 
 use crate::prelude::*;
@@ -21,6 +21,7 @@ impl Markdown {
                 let mut options = Options::default();
                 options.extension.strikethrough = true;
                 options.extension.table = true;
+                options.extension.tasklist = true;
 
                 // Parse the document into a root `AstNode`
                 let root = parse_document(&arena, document, &options);
@@ -106,10 +107,19 @@ fn parse_node<'a>(
             let list = *list;
             VStack::new(cx, |cx| {
                 for (index, child) in node.children().enumerate() {
-                    if matches!(&child.data.borrow().value, NodeValue::Item(_)) {
-                        render_list_item(cx, child, list_level, list_marker(list, index));
-                    } else {
-                        parse_node(cx, child, list_level);
+                    match &child.data.borrow().value {
+                        NodeValue::Item(_) => {
+                            render_list_item(cx, child, list_level, list_marker(list, index));
+                        }
+                        NodeValue::TaskItem(task) => {
+                            let marker = if list.list_type == ListType::Ordered {
+                                list_marker(list, index)
+                            } else {
+                                String::new()
+                            };
+                            render_task_item(cx, child, list_level, *task, marker);
+                        }
+                        _ => parse_node(cx, child, list_level),
                     }
                 }
             })
@@ -119,6 +129,10 @@ fn parse_node<'a>(
 
         NodeValue::Item(_list) => {
             render_list_item(cx, node, list_level, "\u{2022} ".to_string());
+        }
+
+        NodeValue::TaskItem(task) => {
+            render_task_item(cx, node, list_level, *task, String::new());
         }
 
         NodeValue::Code(code) => {
@@ -218,6 +232,34 @@ fn render_list_item<'a>(
 ) {
     HStack::new(cx, |cx| {
         Label::new(cx, marker).width(Auto);
+        VStack::new(cx, |cx| {
+            for child in node.children() {
+                parse_node(cx, child, list_level + 1);
+            }
+        })
+        .height(Auto);
+    })
+    .class("li")
+    .alignment(Alignment::TopLeft)
+    .height(Auto);
+}
+
+fn render_task_item<'a>(
+    cx: &mut Context,
+    node: &'a comrak::arena_tree::Node<'a, RefCell<Ast>>,
+    list_level: usize,
+    task: NodeTaskItem,
+    marker: String,
+) {
+    let checked = task.symbol.is_some();
+    let checked_state = Signal::new(checked);
+
+    HStack::new(cx, |cx| {
+        if !marker.is_empty() {
+            Label::new(cx, marker).width(Auto);
+        }
+        Checkbox::new(cx, checked_state)
+            .on_toggle(move |_| checked_state.set(!checked_state.get()));
         VStack::new(cx, |cx| {
             for child in node.children() {
                 parse_node(cx, child, list_level + 1);

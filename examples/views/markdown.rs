@@ -40,6 +40,11 @@ continues the same paragraph on the next line.
 1) Parenthesized markers are supported too.
 2) Their delimiter is preserved.
 
+## Task lists
+
+- [x] Completed tasks start checked.
+- [ ] Unfinished tasks can be checked interactively.
+
 ## Code
 
 Here is a fenced code block with a language tag:
