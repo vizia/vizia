@@ -8,7 +8,7 @@ use comrak::nodes::{
 };
 use comrak::{Arena, Options, parse_document};
 use syntect::easy::HighlightLines;
-use syntect::highlighting::ThemeSet;
+use syntect::highlighting::{Theme, ThemeSet};
 use syntect::parsing::SyntaxSet;
 use syntect::util::LinesWithEndings;
 
@@ -179,6 +179,9 @@ fn parse_node<'a>(
                     }
                 })
                 .class("code")
+                .background_color(syntax_color(
+                    code_theme().settings.background.expect("code theme has a background"),
+                ))
                 .name(accessible_code.clone());
             })
             .show_vertical_scrollbar(false)
@@ -282,12 +285,20 @@ fn text_alignment(alignment: TableAlignment) -> TextAlign {
     }
 }
 
+fn code_theme() -> &'static Theme {
+    &THEME_SET.themes["base16-ocean.dark"]
+}
+
+fn syntax_color(color: syntect::highlighting::Color) -> Color {
+    Color::rgba(color.r, color.g, color.b, color.a)
+}
+
 fn highlight_code(language: &str, code: &str) -> Vec<(String, Color)> {
     let token = language.split_whitespace().next().unwrap_or_default();
     let syntax = SYNTAX_SET
         .find_syntax_by_token(token)
         .unwrap_or_else(|| SYNTAX_SET.find_syntax_plain_text());
-    let theme = &THEME_SET.themes["base16-ocean.dark"];
+    let theme = code_theme();
     let mut highlighter = HighlightLines::new(syntax, theme);
     let mut spans: Vec<(String, Color)> = Vec::new();
 
@@ -295,8 +306,7 @@ fn highlight_code(language: &str, code: &str) -> Vec<(String, Color)> {
         match highlighter.highlight_line(line, &SYNTAX_SET) {
             Ok(ranges) => {
                 for (style, text) in ranges {
-                    let color =
-                        Color::rgb(style.foreground.r, style.foreground.g, style.foreground.b);
+                    let color = syntax_color(style.foreground);
                     if let Some((previous_text, previous_color)) = spans.last_mut() {
                         if *previous_color == color {
                             previous_text.push_str(text);
@@ -308,7 +318,10 @@ fn highlight_code(language: &str, code: &str) -> Vec<(String, Color)> {
             }
             Err(error) => {
                 log::warn!("Failed to highlight Markdown code block: {error}");
-                return vec![(code.to_owned(), Color::rgb(0x2b, 0x30, 0x3b))];
+                return vec![(
+                    code.to_owned(),
+                    syntax_color(theme.settings.foreground.expect("code theme has a foreground")),
+                )];
             }
         }
     }
@@ -495,6 +508,27 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert!(names.iter().any(|name| name.as_str() == "fn main() {}\n"));
+    }
+
+    #[test]
+    fn code_block_uses_highlighting_theme_background() {
+        let mut cx = Context::default();
+        let markdown = Markdown::new(&mut cx, "```rust\nfn main() {}\n```\n").entity();
+        let label = TreeIterator::subtree(&cx.tree, markdown)
+            .find(|entity| cx.style.name.get(*entity).is_some_and(|name| name == "fn main() {}\n"))
+            .expect("code label");
+        let expected = syntax_color(code_theme().settings.background.expect("theme background"));
+        assert_eq!(cx.style.background_color.get(label), Some(&expected));
+
+        let foreground = syntax_color(code_theme().settings.foreground.expect("theme foreground"));
+        let luminance = |color: Color| {
+            let channel = |value: u8| {
+                let value = f64::from(value) / 255.0;
+                if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
+        };
+        assert!((luminance(foreground) + 0.05) / (luminance(expected) + 0.05) >= 4.5);
     }
 
     #[test]
