@@ -2531,8 +2531,6 @@ impl DrawContext<'_> {
                     )
                 };
                 let Some(line_runs) = shaped.line_runs.get(line_index) else { continue };
-                let ascent = line.metrics().baseline - line.metrics().content_block_min_coord;
-                let descent = line.metrics().content_block_max_coord - line.metrics().baseline;
                 if let Some(ellipsis) = ellipsis {
                     canvas.save();
                     canvas.clip_rect(
@@ -2556,9 +2554,9 @@ impl DrawContext<'_> {
                     let x_start = base_x + line_x_offset + run.x_offset;
                     let x_end = x_start + run.run_advance;
                     for (flag, y) in [
-                        (TextDecorationLine::Underline, run.baseline_y + descent * 0.3),
-                        (TextDecorationLine::Overline, run.baseline_y - ascent),
-                        (TextDecorationLine::Strikethrough, run.baseline_y - ascent * 0.4),
+                        (TextDecorationLine::Underline, run.baseline_y + run.underline_offset),
+                        (TextDecorationLine::Overline, run.baseline_y + run.overline_offset),
+                        (TextDecorationLine::Strikethrough, run.baseline_y + run.strikethrough_offset),
                     ] {
                         if run.decoration_lines.contains(flag) {
                             draw_text_decoration(
@@ -2591,12 +2589,12 @@ impl DrawContext<'_> {
                         for (flag, y) in [
                             (
                                 TextDecorationLine::Underline,
-                                line.metrics().baseline + descent * 0.3,
+                                run.baseline_y + baseline_delta + run.underline_offset,
                             ),
-                            (TextDecorationLine::Overline, line.metrics().baseline - ascent),
+                            (TextDecorationLine::Overline, run.baseline_y + baseline_delta + run.overline_offset),
                             (
                                 TextDecorationLine::Strikethrough,
-                                line.metrics().baseline - ascent * 0.4,
+                                run.baseline_y + baseline_delta + run.strikethrough_offset,
                             ),
                         ] {
                             if run.decoration_lines.contains(flag) {

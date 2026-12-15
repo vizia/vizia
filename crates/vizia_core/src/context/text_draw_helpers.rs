@@ -16,6 +16,9 @@ pub(crate) struct DrawTextRun {
     pub(crate) decoration_style: TextDecorationStyle,
     pub(crate) decoration_paint: Paint,
     pub(crate) baseline_y: f32,
+    pub(crate) underline_offset: f32,
+    pub(crate) overline_offset: f32,
+    pub(crate) strikethrough_offset: f32,
 }
 
 pub(crate) fn build_line_runs(
@@ -59,6 +62,7 @@ pub(crate) fn build_line_runs(
             log::warn!("Failed to build a text blob for a Parley glyph run");
             continue;
         };
+        let (_, metrics) = font.metrics();
         result.push(DrawTextRun {
             blob,
             x_offset: glyph_run.offset() - line.metrics().offset,
@@ -68,6 +72,9 @@ pub(crate) fn build_line_runs(
             decoration_style: style.paint.decoration_style,
             decoration_paint: style.paint.decoration_paint.clone(),
             baseline_y: glyph_run.baseline(),
+            underline_offset: metrics.underline_position().unwrap_or(metrics.descent * 0.3),
+            overline_offset: metrics.ascent,
+            strikethrough_offset: metrics.strikeout_position().unwrap_or(metrics.ascent * 0.4),
         });
     }
     result

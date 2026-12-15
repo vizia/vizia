@@ -994,6 +994,29 @@ mod tests {
     }
 
     #[test]
+    fn decoration_offsets_follow_each_runs_font_size() {
+        use crate::prelude::*;
+
+        let mut cx = Context::default();
+        let label = Label::rich(&mut cx, "", |cx| {
+            TextSpan::new(cx, "small", |_| {}).font_size(12.0);
+            TextSpan::new(cx, "large", |_| {}).font_size(36.0);
+        })
+        .text_overflow(TextOverflow::Ellipsis)
+        .entity();
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        let pre = super::build_pre_shaped_text(label, &mut cx.style, &cx.tree, &mut cx.text_context);
+        let mut shaped = crate::text::shaped_text::ShapedText::new(pre);
+        shaped.layout(300.0);
+        let runs = &shaped.line_runs[0];
+        assert_eq!(runs.len(), 2);
+        assert!(runs[1].overline_offset < runs[0].overline_offset * 2.0);
+        assert!(runs[1].strikethrough_offset < runs[0].strikethrough_offset * 2.0);
+        assert_ne!(runs[0].overline_offset, shaped.ellipsis_runs[0].overline_offset);
+    }
+
+    #[test]
     fn auto_direction_rich_ellipsis_uses_assembled_text() {
         use crate::prelude::*;
 
