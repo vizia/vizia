@@ -3,7 +3,9 @@
 use std::cell::RefCell;
 use std::sync::LazyLock;
 
-use comrak::nodes::{Ast, ListDelimType, ListType, NodeList, NodeTaskItem, NodeValue};
+use comrak::nodes::{
+    Ast, ListDelimType, ListType, NodeList, NodeTaskItem, NodeValue, TableAlignment,
+};
 use comrak::{Arena, Options, parse_document};
 use syntect::easy::HighlightLines;
 use syntect::highlighting::ThemeSet;
@@ -203,10 +205,16 @@ fn parse_node<'a>(
             TextSpan::new(cx, "\n", |_| {});
         }
 
-        NodeValue::Table(_table) => {
-            VStack::new(cx, |cx| {
+        NodeValue::Table(table) => {
+            let alignments = table.alignments.clone();
+            VStack::new(cx, move |cx| {
                 for child in node.children() {
-                    parse_node(cx, child, list_level);
+                    match &child.data.borrow().value {
+                        NodeValue::TableRow(headers) => {
+                            render_table_row(cx, child, list_level, &alignments, *headers);
+                        }
+                        _ => parse_node(cx, child, list_level),
+                    }
                 }
             })
             .class("table")
@@ -214,30 +222,59 @@ fn parse_node<'a>(
             .height(Auto);
         }
 
-        NodeValue::TableRow(headers) => {
-            HStack::new(cx, |cx| {
-                for child in node.children() {
-                    parse_node(cx, child, list_level);
-                }
-            })
-            .class("table-row")
-            .toggle_class("table-headers", *headers)
-            .width(Stretch(1.0))
-            .height(Auto);
-            Divider::horizontal(cx);
-        }
+        NodeValue::TableRow(headers) => render_table_row(cx, node, list_level, &[], *headers),
 
-        NodeValue::TableCell => {
-            Label::rich(cx, "", |cx| {
-                for child in node.children() {
-                    parse_node(cx, child, list_level);
-                }
-            })
-            .class("table-cell")
-            .width(Stretch(1.0));
-        }
+        NodeValue::TableCell => render_table_cell(cx, node, list_level, TableAlignment::None),
 
         _ => {}
+    }
+}
+
+fn render_table_row<'a>(
+    cx: &mut Context,
+    node: &'a comrak::arena_tree::Node<'a, RefCell<Ast>>,
+    list_level: usize,
+    alignments: &[TableAlignment],
+    headers: bool,
+) {
+    HStack::new(cx, |cx| {
+        for (index, child) in node.children().enumerate() {
+            render_table_cell(
+                cx,
+                child,
+                list_level,
+                alignments.get(index).copied().unwrap_or(TableAlignment::None),
+            );
+        }
+    })
+    .class("table-row")
+    .toggle_class("table-headers", headers)
+    .width(Stretch(1.0))
+    .height(Auto);
+    Divider::horizontal(cx);
+}
+
+fn render_table_cell<'a>(
+    cx: &mut Context,
+    node: &'a comrak::arena_tree::Node<'a, RefCell<Ast>>,
+    list_level: usize,
+    alignment: TableAlignment,
+) {
+    Label::rich(cx, "", |cx| {
+        for child in node.children() {
+            parse_node(cx, child, list_level);
+        }
+    })
+    .class("table-cell")
+    .width(Stretch(1.0))
+    .text_align(text_alignment(alignment));
+}
+
+fn text_alignment(alignment: TableAlignment) -> TextAlign {
+    match alignment {
+        TableAlignment::Left | TableAlignment::None => TextAlign::Left,
+        TableAlignment::Center => TextAlign::Center,
+        TableAlignment::Right => TextAlign::Right,
     }
 }
 
@@ -441,5 +478,13 @@ mod tests {
 
         assert_eq!(rendered, code);
         assert!(spans.len() > 1);
+    }
+
+    #[test]
+    fn table_alignments_map_to_text_alignment() {
+        assert_eq!(text_alignment(TableAlignment::Left), TextAlign::Left);
+        assert_eq!(text_alignment(TableAlignment::Center), TextAlign::Center);
+        assert_eq!(text_alignment(TableAlignment::Right), TextAlign::Right);
+        assert_eq!(text_alignment(TableAlignment::None), TextAlign::Left);
     }
 }

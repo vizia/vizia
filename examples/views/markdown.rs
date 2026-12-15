@@ -79,7 +79,7 @@ Links are clickable:
 Tables support header and body rows:
 
 | Month    | Savings | Note           |
-| -------- | ------: | -------------- |
+| :------- | ------: | :------------: |
 | January  | $250    | First deposit  |
 | February | $80     | Small purchase |
 | March    | $420    | Saved extra    |
