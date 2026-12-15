@@ -563,6 +563,9 @@ where
             driver.insert_or_replace_selection(&clamped);
         }
 
+        if self.show_placeholder.get() {
+            self.resync_display_text(cx);
+        }
         cx.style.needs_access_update(entity);
         self.rebuild_shaped_cache(cx);
     }
@@ -1568,6 +1571,29 @@ mod tests {
         cx.emit_to(entity, TextEvent::ClearPreedit);
         EventManager::new().flush_events(&mut cx, |_| {});
         assert_eq!(cx.text_context.plain_editors.get(entity).unwrap().raw_text(), "hint");
+    }
+
+    #[test]
+    fn placeholder_remains_visible_when_insertion_is_rejected() {
+        for mask in [None, Some('*')] {
+            let mut cx = Context::new();
+            cx.windows.insert(Entity::root(), Default::default());
+            let entity = Textbox::new(&mut cx, Signal::new(String::new()))
+                .placeholder("hint")
+                .max_length(Some(0))
+                .mask_char(mask)
+                .entity();
+            crate::systems::binding_system(&mut cx);
+            cx.emit_to(entity, TextEvent::StartEdit);
+            cx.emit_to(entity, TextEvent::InsertText("x".into()));
+            EventManager::new().flush_events(&mut cx, |_| {});
+            let view = cx.views.get(&entity).unwrap()
+                .downcast_ref::<Textbox<Signal<String>, String>>().unwrap();
+            assert!(view.real_text.is_empty());
+            assert!(view.show_placeholder.get());
+            assert_eq!(cx.text_context.plain_editors.get(entity).unwrap().raw_text(), "hint");
+            assert_eq!(cx.text_context.text_shaped.get(entity).unwrap().pre_shaped.text, "hint");
+        }
     }
 
     #[test]
