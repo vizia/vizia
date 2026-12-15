@@ -340,9 +340,7 @@ pub(crate) fn build_run_paint(style: &Style, entity: Entity) -> RunPaint {
 
     if let Some(stroke_width) = style.text_stroke_width.get(entity) {
         fill_paint.set_stroke_width(stroke_width.to_px().unwrap_or(0.0));
-        if let Some(stroke_style) = style.text_stroke_style.get(entity) {
-            fill_paint.set_style((*stroke_style).into());
-        }
+        fill_paint.set_style(style.text_stroke_style.get(entity).copied().unwrap_or_default().into());
     }
 
     let font_color =
@@ -713,6 +711,20 @@ mod tests {
     use super::{ParleyStyleRange, build_parley_layout, parley_run_style, typeface_for_font_data};
     use crate::text::TextContext;
     use crate::{entity::Entity, style::Style};
+
+    #[test]
+    fn stroke_width_defaults_to_stroke_and_fill() {
+        use crate::prelude::*;
+
+        let mut cx = Context::default();
+        let label = Label::new(&mut cx, "text").text_stroke_width(Pixels(2.0)).entity();
+        let paint = super::build_run_paint(&cx.style, label);
+        assert_eq!(paint.fill.style(), skia_safe::PaintStyle::StrokeAndFill);
+
+        cx.style.text_stroke_style.insert(label, TextStrokeStyle::Stroke);
+        let paint = super::build_run_paint(&cx.style, label);
+        assert_eq!(paint.fill.style(), skia_safe::PaintStyle::Stroke);
+    }
 
     fn make_text_context() -> TextContext {
         let mut font_collection = FontCollection::new();
