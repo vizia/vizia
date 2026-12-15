@@ -70,6 +70,10 @@ Links are clickable:
 
 [Visit the Vizia repository on GitHub](https://github.com/vizia/vizia)
 
+## Images
+
+![A sample hut from the local example assets](examples/resources/images/sample-hut-400x300.png)
+
 ## Tables
 
 Tables support header and body rows:

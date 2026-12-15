@@ -47,12 +47,7 @@ fn parse_node<'a>(
 ) {
     match &node.data.borrow().value {
         NodeValue::Paragraph => {
-            Label::rich(cx, "", |cx| {
-                for child in node.children() {
-                    parse_node(cx, child, list_level);
-                }
-            })
-            .class("p");
+            render_paragraph(cx, node, list_level);
         }
 
         NodeValue::BlockQuote => {
@@ -154,6 +149,14 @@ fn parse_node<'a>(
             TextSpan::new(cx, &code.literal.to_owned(), |_| {}).class("code");
         }
 
+        NodeValue::Image(link) => {
+            Image::new(cx, link.url.clone())
+                .width(Pixels(240.0))
+                .height(Pixels(180.0))
+                .background_size(vec![BackgroundSize::Contain])
+                .name(image_alt_text(node));
+        }
+
         NodeValue::CodeBlock(code_block) => {
             let mut code = code_block.literal.to_owned();
             code.pop().unwrap();
@@ -223,6 +226,74 @@ fn parse_node<'a>(
         }
 
         _ => {}
+    }
+}
+
+fn render_paragraph<'a>(
+    cx: &mut Context,
+    node: &'a comrak::arena_tree::Node<'a, RefCell<Ast>>,
+    list_level: usize,
+) {
+    let children = node.children().collect::<Vec<_>>();
+    if !children.iter().any(|child| matches!(&child.data.borrow().value, NodeValue::Image(_))) {
+        render_inline_label(cx, &children, list_level);
+        return;
+    }
+
+    VStack::new(cx, |cx| {
+        let mut inline_nodes = Vec::new();
+        for child in children {
+            if matches!(&child.data.borrow().value, NodeValue::Image(_)) {
+                if !inline_nodes.is_empty() {
+                    render_inline_label(cx, &inline_nodes, list_level);
+                    inline_nodes.clear();
+                }
+                parse_node(cx, child, list_level);
+            } else {
+                inline_nodes.push(child);
+            }
+        }
+        if !inline_nodes.is_empty() {
+            render_inline_label(cx, &inline_nodes, list_level);
+        }
+    })
+    .height(Auto);
+}
+
+fn render_inline_label<'a>(
+    cx: &mut Context,
+    nodes: &[&'a comrak::arena_tree::Node<'a, RefCell<Ast>>],
+    list_level: usize,
+) {
+    Label::rich(cx, "", |cx| {
+        for child in nodes {
+            parse_node(cx, child, list_level);
+        }
+    })
+    .class("p");
+}
+
+fn image_alt_text<'a>(node: &'a comrak::arena_tree::Node<'a, RefCell<Ast>>) -> String {
+    let mut text = String::new();
+    for child in node.children() {
+        append_inline_text(child, &mut text);
+    }
+    text
+}
+
+fn append_inline_text<'a>(
+    node: &'a comrak::arena_tree::Node<'a, RefCell<Ast>>,
+    output: &mut String,
+) {
+    match &node.data.borrow().value {
+        NodeValue::Text(text) => output.push_str(text),
+        NodeValue::Code(code) => output.push_str(&code.literal),
+        NodeValue::SoftBreak | NodeValue::LineBreak => output.push(' '),
+        _ => {
+            for child in node.children() {
+                append_inline_text(child, output);
+            }
+        }
     }
 }
 
@@ -304,5 +375,15 @@ mod tests {
         assert_eq!(list_marker(period_list, 0), "3. ");
         assert_eq!(list_marker(period_list, 1), "4. ");
         assert_eq!(list_marker(paren_list, 0), "3) ");
+    }
+
+    #[test]
+    fn image_alt_text_includes_nested_inline_text() {
+        let arena = Arena::new();
+        let root = parse_document(&arena, "![a **bold** image](image.png)", &Options::default());
+        let paragraph = root.children().next().expect("paragraph node");
+        let image = paragraph.children().next().expect("image node");
+
+        assert_eq!(image_alt_text(image), "a bold image");
     }
 }
