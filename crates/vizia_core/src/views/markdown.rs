@@ -171,13 +171,15 @@ fn parse_node<'a>(
 
         NodeValue::CodeBlock(code_block) => {
             let code = highlight_code(&code_block.info, &code_block.literal);
+            let accessible_code = code_block.literal.clone();
             ScrollView::new(cx, move |cx| {
                 Label::rich(cx, "", |cx| {
                     for (text, color) in &code {
                         TextSpan::new(cx, text, |_| {}).color(*color);
                     }
                 })
-                .class("code");
+                .class("code")
+                .name(accessible_code.clone());
             })
             .show_vertical_scrollbar(false)
             .height(Auto)
@@ -447,6 +449,7 @@ fn render_task_item<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vizia_storage::TreeIterator;
 
     #[test]
     fn ordered_list_markers_preserve_start_and_delimiter() {
@@ -481,6 +484,17 @@ mod tests {
 
         assert_eq!(rendered, code);
         assert!(spans.len() > 1);
+    }
+
+    #[test]
+    fn code_block_exposes_its_text_to_accessibility() {
+        let mut cx = Context::default();
+        let markdown = Markdown::new(&mut cx, "```rust\nfn main() {}\n```\n").entity();
+        let names = TreeIterator::subtree(&cx.tree, markdown)
+            .filter_map(|entity| cx.style.name.get(entity))
+            .collect::<Vec<_>>();
+
+        assert!(names.iter().any(|name| name.as_str() == "fn main() {}\n"));
     }
 
     #[test]
