@@ -496,12 +496,19 @@ fn render_task_item<'a>(
 ) {
     let checked = task.symbol.is_some();
     let checked_state = Signal::new(checked);
+    let mut name = String::new();
+    if let Some(paragraph) =
+        node.children().find(|child| matches!(child.data.borrow().value, NodeValue::Paragraph))
+    {
+        append_inline_text(paragraph, &mut name);
+    }
 
     HStack::new(cx, |cx| {
         if !marker.is_empty() {
             Label::new(cx, marker).width(Auto);
         }
         Checkbox::new(cx, checked_state)
+            .name(name)
             .on_toggle(move |_| checked_state.set(!checked_state.get()));
         VStack::new(cx, |cx| {
             for child in node.children() {
@@ -534,6 +541,22 @@ mod tests {
         assert_eq!(list_marker(period_list, 0), "3. ");
         assert_eq!(list_marker(period_list, 1), "4. ");
         assert_eq!(list_marker(paren_list, 0), "3) ");
+    }
+
+    #[test]
+    fn task_checkboxes_are_named_from_their_own_first_paragraph() {
+        let mut cx = Context::default();
+        let markdown = Markdown::new(
+            &mut cx,
+            "- [x] A **bold** task with `code`\n  - [ ] Nested task\n- [ ] See ![image alt](image.png)\n",
+        )
+        .entity();
+        let names = TreeIterator::subtree(&cx.tree, markdown)
+            .filter(|entity| cx.style.role.get(*entity) == Some(&Role::CheckBox))
+            .map(|entity| cx.style.name.get(entity).expect("checkbox name").clone())
+            .collect::<Vec<_>>();
+
+        assert_eq!(names, ["A bold task with code", "Nested task", "See image alt"]);
     }
 
     #[test]
