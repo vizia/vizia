@@ -28,24 +28,25 @@ fn draw_text_decoration(
     y: f32,
     paint: &Paint,
     style: TextDecorationStyle,
+    scale: f32,
 ) {
     let mut paint = paint.clone();
     paint.set_style(PaintStyle::Stroke);
-    paint.set_stroke_width(1.0);
+    paint.set_stroke_width(scale);
     match style {
         TextDecorationStyle::Solid => {
             canvas.draw_line((start, y), (end, y), &paint);
         }
         TextDecorationStyle::Double => {
-            canvas.draw_line((start, y - 1.0), (end, y - 1.0), &paint);
-            canvas.draw_line((start, y + 1.0), (end, y + 1.0), &paint);
+            canvas.draw_line((start, y - scale), (end, y - scale), &paint);
+            canvas.draw_line((start, y + scale), (end, y + scale), &paint);
         }
         TextDecorationStyle::Dotted | TextDecorationStyle::Dashed => {
             if style == TextDecorationStyle::Dotted {
-                paint.set_path_effect(PathEffect::dash(&[0.0, 3.0], 0.0));
+                paint.set_path_effect(PathEffect::dash(&[0.0, 3.0 * scale], 0.0));
                 paint.set_stroke_cap(skia_safe::PaintCap::Round);
             } else {
-                paint.set_path_effect(PathEffect::dash(&[4.0, 3.0], 0.0));
+                paint.set_path_effect(PathEffect::dash(&[4.0 * scale, 3.0 * scale], 0.0));
             }
             canvas.draw_line((start, y), (end, y), &paint);
         }
@@ -56,12 +57,12 @@ fn draw_text_decoration(
             let mut offset = 0.0;
             let mut direction = 1.0;
             while offset < width {
-                let next = (offset + 2.0).min(width);
+                let next = (offset + 2.0 * scale).min(width);
                 if next == offset {
                     break;
                 }
                 path.quad_to(
-                    (start + (offset + next) * 0.5, y + direction * 2.0),
+                    (start + (offset + next) * 0.5, y + direction * 2.0 * scale),
                     (start + next, y),
                 );
                 direction = -direction;
@@ -84,7 +85,7 @@ mod decoration_tests {
             canvas.clear(skia_safe::Color::WHITE);
             let mut paint = Paint::default();
             paint.set_color(skia_safe::Color::BLACK);
-            draw_text_decoration(canvas, 4.0, 60.0, 6.0, &paint, style);
+            draw_text_decoration(canvas, 4.0, 60.0, 6.0, &paint, style, 1.0);
             let pixels = surface.peek_pixels().unwrap();
             (0..12)
                 .flat_map(|y| (0..64).map(move |x| (x, y)))
@@ -103,6 +104,37 @@ mod decoration_tests {
             for j in i + 1..images.len() {
                 assert_ne!(images[i], images[j], "{:?} and {:?}", styles[i], styles[j]);
             }
+
+        }
+    }
+
+    #[test]
+    fn decoration_styles_scale_with_dpi() {
+        let render = |style, scale: i32| {
+            let mut surface = skia_safe::surfaces::raster_n32_premul((64 * scale, 24 * scale)).unwrap();
+            let canvas = surface.canvas();
+            canvas.clear(skia_safe::Color::WHITE);
+            let mut paint = Paint::default();
+            paint.set_color(skia_safe::Color::BLACK);
+            paint.set_anti_alias(true);
+            let s = scale as f32;
+            draw_text_decoration(canvas, 4.0 * s, 60.0 * s, 12.0 * s, &paint, style, s);
+            let pixels = surface.peek_pixels().unwrap();
+            (0..24 * scale)
+                .flat_map(|y| (0..64 * scale).map(move |x| (x, y)))
+                .map(|point| 255usize - pixels.get_color(point).r() as usize)
+                .sum::<usize>()
+        };
+        for style in [
+            TextDecorationStyle::Solid,
+            TextDecorationStyle::Double,
+            TextDecorationStyle::Dotted,
+            TextDecorationStyle::Dashed,
+            TextDecorationStyle::Wavy,
+        ] {
+            let one = render(style, 1);
+            let two = render(style, 2);
+            assert!(two >= one * 3 && two <= one * 7, "{style:?}: {one} -> {two}");
         }
     }
 }
@@ -2566,6 +2598,7 @@ impl DrawContext<'_> {
                                 base_y + y,
                                 &run.decoration_paint,
                                 run.decoration_style,
+                                self.scale_factor(),
                             );
                         }
                     }
@@ -2605,6 +2638,7 @@ impl DrawContext<'_> {
                                     base_y + y,
                                     &run.decoration_paint,
                                     run.decoration_style,
+                                    self.scale_factor(),
                                 );
                             }
                         }
