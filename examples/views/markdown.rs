@@ -3,44 +3,66 @@ use vizia::prelude::*;
 fn main() -> Result<(), ApplicationError> {
     Application::new(|cx| {
         Window::new(cx, |cx| {
-            //         Markdown::new(
-            //             cx,
-            //             r#"
-            // # This is a heading
-
-            // ## This is a subheading
-
-            // This is **some strong text**. ~~And some more text~~.
-
-            // - List A
-            //   - List A1
-            //     - Item
-            //   - List A2
-            //     - Item with *emphasis*
-
-            // ```
-            // fn some_code() {
-
-            // }
-            // ```
-
-            // A [link](https://github.com/vizia/vizia)
-            // "#,
-            //         );
             ScrollView::new(cx, |cx| {
                 Markdown::new(
                     cx,
-                    "
-| Month    | Savings |
-| -------- | ------- |
-| January  | $250    |
-| February | $80     |
-| March    | $420    |
-",
+                    r#"
+# Markdown in Vizia
+
+Markdown is rendered as rich text inside the view. This paragraph demonstrates *emphasis*,
+**strong text**, ~~strikethrough~~, and `inline code`. A soft line break
+continues the same paragraph on the next line.
+
+## Headings
+
+### Heading level three
+
+#### Heading level four
+
+##### Heading level five
+
+###### Heading level six
+
+## Nested lists
+
+- Lists can contain multiple items.
+- Items can contain nested lists:
+  - This is a nested item.
+  - Nested items can contain another level:
+    - This is a third-level item.
+- The list continues after nested items.
+
+## Code
+
+Here is a fenced code block with a language tag:
+
+```rust
+fn greeting(name: &str) -> String {
+    format!("Hello, {name}!")
+}
+```
+
+## Links
+
+Links are clickable:
+
+[Visit the Vizia repository on GitHub](https://github.com/vizia/vizia)
+
+## Tables
+
+Tables support header and body rows:
+
+| Month    | Savings | Note           |
+| -------- | ------: | -------------- |
+| January  | $250    | First deposit  |
+| February | $80     | Small purchase |
+| March    | $420    | Saved extra    |
+"#,
                 );
             });
         })
-        .title(Localized::new("view-title-markdown"));
+        .title(Localized::new("view-title-markdown"))
+        .inner_size((700, 500));
     })
     .run()
 }

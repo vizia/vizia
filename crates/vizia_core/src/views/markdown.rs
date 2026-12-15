@@ -123,7 +123,7 @@ fn parse_node<'a>(
                 .height(Auto);
             })
             .class("li")
-            .alignment(Alignment::Left)
+            .alignment(Alignment::TopLeft)
             .height(Auto);
         }
 

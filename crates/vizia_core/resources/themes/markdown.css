@@ -90,6 +90,11 @@ markdown .li .h6 {
     padding: 0px;
 }
 
+markdown .li .p {
+    padding-top: 0px;
+    padding-bottom: 0px;
+}
+
 .testy {
     space: 20px;
 }
