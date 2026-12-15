@@ -1664,6 +1664,71 @@ mod tests {
     }
 
     #[test]
+    fn accessible_text_geometry_matches_aligned_drawing() {
+        for (text, direction) in [
+            ("hello", Direction::LeftToRight),
+            ("\u{05d0}\u{05d1}\u{05d2}", Direction::RightToLeft),
+        ] {
+            for align in [TextAlign::Center, TextAlign::Right] {
+                let mut cx = Context::new();
+                cx.windows.insert(Entity::root(), Default::default());
+                let entity = Textbox::new(&mut cx, Signal::new(text.to_string()))
+                    .width(Pixels(200.0))
+                    .height(Pixels(50.0))
+                    .padding_left(Pixels(10.0))
+                    .text_align(align)
+                    .direction(direction)
+                    .entity();
+                crate::systems::binding_system(&mut cx);
+                let mut backend = crate::backend::BackendContext::new(cx);
+                backend.set_window_size(Entity::root(), 300.0, 100.0);
+                backend.process_style_updates();
+                backend.process_visual_updates();
+                EventManager::new().flush_events(&mut backend.0, |_| {});
+
+                let shaped = backend.0.text_context.text_shaped.get(entity).unwrap();
+                let line = shaped.pre_shaped.parley_layout.lines().next().unwrap();
+                let metrics = *line.metrics();
+                let bounds = backend.0.cache.get_bounds(entity);
+                let (origin_x, origin_y) =
+                    crate::systems::text::text_origin(&backend.0.style, entity, bounds, shaped.height());
+                let offset = crate::text::shaped_text::compute_line_x_offset(
+                    shaped.pre_shaped.text_align,
+                    metrics.advance,
+                    bounds.w - 10.0,
+                );
+                let mut driver = backend.0.text_context.editor_driver(entity).unwrap();
+                let layout = driver.layout();
+                let anchor = ParleyCursor::from_byte_index(layout, 0, ParleyAffinity::Downstream);
+                let focus = ParleyCursor::from_byte_index(
+                    layout,
+                    text.chars().next().unwrap().len_utf8(),
+                    ParleyAffinity::Upstream,
+                );
+                let mut first_rect = None;
+                ParleySelection::new(anchor, focus).geometry_with(layout, |rect, _| first_rect = Some(rect));
+                let first_rect = first_rect.unwrap();
+                drop(driver);
+
+                let update = crate::systems::initial_accessibility_system(&mut backend.0);
+                let node = update.nodes.iter().find(|(_, node)| node.role() == Role::TextRun)
+                    .map(|(_, node)| node).unwrap();
+                let accessible_bounds = node.bounds().unwrap();
+                assert!((accessible_bounds.x0 as f32 - origin_x - offset).abs() < 0.01);
+                assert!((accessible_bounds.y0 as f32 - origin_y - metrics.content_block_min_coord).abs() < 0.01);
+                let position = node.character_positions().unwrap()[0] as f64;
+                let width = node.character_widths().unwrap()[0] as f64;
+                let actual_x = if direction == Direction::RightToLeft {
+                    accessible_bounds.x1 - position - width
+                } else {
+                    accessible_bounds.x0 + position
+                };
+                assert!((actual_x - (origin_x as f64 + first_rect.x0)).abs() < 0.1);
+            }
+        }
+    }
+
+    #[test]
     fn editor_rebuilds_after_style_change_without_geometry_change() {
         let mut cx = Context::new();
         cx.windows.insert(Entity::root(), Default::default());
@@ -1958,6 +2023,17 @@ where
                 return;
             };
             let parley_layout = &shaped.pre_shaped.parley_layout;
+            let bounds = cx.bounds();
+            let (origin_x, origin_y) =
+                crate::systems::text::text_origin(cx.style, entity, bounds, shaped.height());
+            let padding = |units: Option<&Units>| match units {
+                Some(Units::Pixels(value)) => cx.style.logical_to_physical(*value),
+                _ => 0.0,
+            };
+            let content_width = (bounds.width()
+                - padding(cx.style.padding_left.get(entity))
+                - padding(cx.style.padding_right.get(entity)))
+                .max(0.0);
 
             for (line_number, parley_line) in parley_layout.lines().enumerate() {
                 let line_range = parley_line.text_range();
@@ -1969,6 +2045,19 @@ where
 
                 let break_reason = parley_line.break_reason();
                 let line_metrics = parley_line.metrics();
+                let line_x = if let Some(ellipsis) =
+                    shaped.line_ellipsis.get(line_number).and_then(Option::as_ref)
+                {
+                    ellipsis.text_x
+                } else if shaped.pre_shaped.text_align == TextAlign::Justify {
+                    line_metrics.offset
+                } else {
+                    crate::text::shaped_text::compute_line_x_offset(
+                        shaped.pre_shaped.text_align,
+                        line_metrics.advance,
+                        content_width,
+                    )
+                };
 
                 let line_slice_full =
                     text.get(line_start..line_end_including_newline).unwrap_or("");
@@ -1989,8 +2078,8 @@ where
                 line_node.set_role(Role::TextRun);
                 line_node.set_text_direction(text_direction);
                 line_node.set_bounds(BoundingBox {
-                    x: line_metrics.offset,
-                    y: line_metrics.content_block_min_coord,
+                    x: origin_x + line_x,
+                    y: origin_y + line_metrics.content_block_min_coord,
                     w: line_metrics.advance,
                     h: line_metrics.line_height,
                 });
@@ -2027,10 +2116,16 @@ where
                     });
 
                     let (pos_x, width) = if let Some(bbox) = geometry {
-                        (bbox.x0 as f32, (bbox.x1 - bbox.x0) as f32)
+                        let width = (bbox.x1 - bbox.x0) as f32;
+                        let position = if text_direction == TextDirection::RightToLeft {
+                            line_metrics.offset + line_metrics.advance - bbox.x1 as f32
+                        } else {
+                            bbox.x0 as f32 - line_metrics.offset
+                        };
+                        (position, width)
                     } else {
                         // No geometry can happen for zero-width graphemes.
-                        (line_metrics.offset, 0.0)
+                        (0.0, 0.0)
                     };
 
                     character_lengths.push((end - start) as u8);
