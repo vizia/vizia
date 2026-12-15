@@ -55,6 +55,12 @@ markdown .p {
     width: 1s;
 }
 
+markdown .blockquote {
+    border-left-width: 4px;
+    border-left-color: #d0d7de;
+    padding-left: 12px;
+}
+
 markdown .emph {
     font-slant: italic;
 }

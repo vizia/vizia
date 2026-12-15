@@ -55,6 +55,17 @@ fn parse_node<'a>(
             .class("p");
         }
 
+        NodeValue::BlockQuote => {
+            VStack::new(cx, |cx| {
+                for child in node.children() {
+                    parse_node(cx, child, list_level);
+                }
+            })
+            .class("blockquote")
+            .height(Auto)
+            .width(Stretch(1.0));
+        }
+
         NodeValue::Heading(heading) => {
             Label::rich(cx, "", |cx| {
                 for child in node.children() {

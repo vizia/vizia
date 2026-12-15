@@ -14,6 +14,12 @@ Markdown is rendered as rich text inside the view. This paragraph demonstrates *
 space. A hard line break ends the source line with a backslash:\
 This continues the same paragraph on a new rendered line.
 
+## Blockquotes
+
+> Quotes can contain formatted text such as **strong emphasis**.
+>
+> They can also contain multiple paragraphs.
+
 ## Headings
 
 ### Heading level three
