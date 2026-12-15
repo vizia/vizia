@@ -17,13 +17,52 @@ use crate::prelude::*;
 static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
 static THEME_SET: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
 
+/// A built-in syntax highlighting theme for Markdown code blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MarkdownCodeTheme {
+    /// Base16 Ocean, dark variant (the default).
+    #[default]
+    Base16OceanDark,
+    /// Base16 Ocean, light variant.
+    Base16OceanLight,
+    /// Base16 Eighties, dark variant.
+    Base16EightiesDark,
+    /// Base16 Mocha, dark variant.
+    Base16MochaDark,
+    /// GitHub-inspired light theme.
+    InspiredGitHub,
+    /// Solarized, dark variant.
+    SolarizedDark,
+    /// Solarized, light variant.
+    SolarizedLight,
+}
+
+crate::impl_res_simple!(MarkdownCodeTheme);
+
+impl MarkdownCodeTheme {
+    fn theme(self) -> &'static Theme {
+        let name = match self {
+            Self::Base16OceanDark => "base16-ocean.dark",
+            Self::Base16OceanLight => "base16-ocean.light",
+            Self::Base16EightiesDark => "base16-eighties.dark",
+            Self::Base16MochaDark => "base16-mocha.dark",
+            Self::InspiredGitHub => "InspiredGitHub",
+            Self::SolarizedDark => "Solarized (dark)",
+            Self::SolarizedLight => "Solarized (light)",
+        };
+        &THEME_SET.themes[name]
+    }
+}
+
 /// A view which parses and displays markdown as rich text.
-pub struct Markdown {}
+pub struct Markdown {
+    code_theme: Signal<MarkdownCodeTheme>,
+}
 
 impl Markdown {
     /// Create a new [Markdown] view.
     pub fn new<'a>(cx: &'a mut Context, document: &str) -> Handle<'a, Self> {
-        Self {}
+        Self { code_theme: Signal::new(MarkdownCodeTheme::default()) }
             .build(cx, |cx| {
                 // The returned nodes are created in the supplied Arena, and are bound by its lifetime.
                 let arena = Arena::new();
@@ -42,6 +81,26 @@ impl Markdown {
                 }
             })
             .height(Auto)
+    }
+}
+
+impl Handle<'_, Markdown> {
+    /// Sets the syntax highlighting theme for fenced and indented code blocks.
+    ///
+    /// Accepts a [`MarkdownCodeTheme`] or a reactive signal of one. The default is
+    /// [`MarkdownCodeTheme::Base16OceanDark`]. Inline code is not affected.
+    ///
+    /// ```
+    /// # use vizia_core::prelude::*;
+    /// # let cx = &mut Context::default();
+    /// Markdown::new(cx, "```rust\nfn main() {}\n```")
+    ///     .code_theme(MarkdownCodeTheme::InspiredGitHub);
+    /// ```
+    pub fn code_theme(self, theme: impl Res<MarkdownCodeTheme> + 'static) -> Self {
+        let theme = theme.to_signal(self.cx);
+        self.bind(theme, move |handle| {
+            handle.modify(|markdown| markdown.code_theme.set(theme.get()));
+        })
     }
 }
 
@@ -147,19 +206,26 @@ fn parse_node<'a>(
         }
 
         NodeValue::CodeBlock(code_block) => {
-            let code = highlight_code(&code_block.info, &code_block.literal);
-            let accessible_code = code_block.literal.clone();
+            let theme = cx.data::<Markdown>().code_theme;
+            let language = code_block.info.clone();
+            let code = code_block.literal.clone();
             ScrollView::new(cx, move |cx| {
-                Label::rich(cx, "", |cx| {
-                    for (text, color) in &code {
-                        TextSpan::new(cx, text, |_| {}).color(*color);
-                    }
-                })
-                .class("code")
-                .background_color(syntax_color(
-                    code_theme().settings.background.expect("code theme has a background"),
-                ))
-                .name(accessible_code.clone());
+                let language = language.clone();
+                let code = code.clone();
+                Binding::new(cx, theme, move |cx| {
+                    let theme = theme.get().theme();
+                    let highlighted = highlight_code(&language, &code, theme);
+                    Label::rich(cx, "", |cx| {
+                        for (text, color) in &highlighted {
+                            TextSpan::new(cx, text, |_| {}).color(*color);
+                        }
+                    })
+                    .class("code")
+                    .background_color(syntax_color(
+                        theme.settings.background.expect("code theme has a background"),
+                    ))
+                    .name(code.clone());
+                });
             })
             .show_vertical_scrollbar(false)
             .height(Auto)
@@ -240,20 +306,15 @@ fn text_alignment(alignment: TableAlignment) -> TextAlign {
     }
 }
 
-fn code_theme() -> &'static Theme {
-    &THEME_SET.themes["base16-ocean.dark"]
-}
-
 fn syntax_color(color: syntect::highlighting::Color) -> Color {
     Color::rgba(color.r, color.g, color.b, color.a)
 }
 
-fn highlight_code(language: &str, code: &str) -> Vec<(String, Color)> {
+fn highlight_code(language: &str, code: &str, theme: &Theme) -> Vec<(String, Color)> {
     let token = language.split_whitespace().next().unwrap_or_default();
     let syntax = SYNTAX_SET
         .find_syntax_by_token(token)
         .unwrap_or_else(|| SYNTAX_SET.find_syntax_plain_text());
-    let theme = code_theme();
     let mut highlighter = HighlightLines::new(syntax, theme);
     let mut spans: Vec<(String, Color)> = Vec::new();
 
@@ -614,7 +675,7 @@ mod tests {
     #[test]
     fn code_highlighting_preserves_text_and_styles_language_tokens() {
         let code = "fn main() {\n    println!(\"hello\");\n}\n";
-        let spans = highlight_code("rust", code);
+        let spans = highlight_code("rust", code, MarkdownCodeTheme::default().theme());
         let rendered = spans.iter().map(|(text, _)| text.as_str()).collect::<String>();
 
         assert_eq!(rendered, code);
@@ -639,10 +700,11 @@ mod tests {
         let label = TreeIterator::subtree(&cx.tree, markdown)
             .find(|entity| cx.style.name.get(*entity).is_some_and(|name| name == "fn main() {}\n"))
             .expect("code label");
-        let expected = syntax_color(code_theme().settings.background.expect("theme background"));
+        let theme = MarkdownCodeTheme::default().theme();
+        let expected = syntax_color(theme.settings.background.expect("theme background"));
         assert_eq!(cx.style.background_color.get(label), Some(&expected));
 
-        let foreground = syntax_color(code_theme().settings.foreground.expect("theme foreground"));
+        let foreground = syntax_color(theme.settings.foreground.expect("theme foreground"));
         let luminance = |color: Color| {
             let channel = |value: u8| {
                 let value = f64::from(value) / 255.0;
@@ -651,6 +713,93 @@ mod tests {
             0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
         };
         assert!((luminance(foreground) + 0.05) / (luminance(expected) + 0.05) >= 4.5);
+    }
+
+    #[test]
+    fn code_theme_modifier_updates_code_blocks_without_rebuilding_other_content() {
+        let mut cx = Context::default();
+        let theme = Signal::new(MarkdownCodeTheme::InspiredGitHub);
+        let markdown = Markdown::new(
+            &mut cx,
+            "- [ ] Task\n\n```rust\nfn main() {}\n```\n\n```\nplain text\n```\n",
+        )
+        .code_theme(theme)
+        .entity();
+        let other = Markdown::new(&mut cx, "```rust\nfn other() {}\n```\n").entity();
+        let static_theme = Markdown::new(&mut cx, "```rust\nfn light() {}\n```\n")
+            .code_theme(MarkdownCodeTheme::Base16OceanLight)
+            .entity();
+        let checkbox = TreeIterator::subtree(&cx.tree, markdown)
+            .find(|entity| cx.style.role.get(*entity) == Some(&Role::CheckBox))
+            .expect("task checkbox");
+
+        let assert_theme =
+            |cx: &Context, entity, source: &str, language: &str, theme: MarkdownCodeTheme| {
+                let label = TreeIterator::subtree(&cx.tree, entity)
+                    .find(|node| cx.style.name.get(*node).is_some_and(|name| name == source))
+                    .expect("code label");
+                let expected =
+                    syntax_color(theme.theme().settings.background.expect("theme background"));
+                assert_eq!(cx.style.background_color.get(label), Some(&expected));
+                let text = TreeIterator::subtree(&cx.tree, label)
+                    .filter_map(|node| cx.style.text.get(node))
+                    .map(String::as_str)
+                    .collect::<String>();
+                assert_eq!(text, source);
+                let spans = TreeIterator::subtree(&cx.tree, label)
+                    .filter_map(|node| {
+                        let text = cx.style.text.get(node).filter(|text| !text.is_empty())?;
+                        let color = cx
+                            .style
+                            .font_color
+                            .get_resolved(node, &cx.style.custom_color_props)
+                            .expect("highlight color");
+                        Some((text.clone(), color))
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(spans, highlight_code(language, source, theme.theme()));
+                label
+            };
+
+        crate::systems::binding_system(&mut cx);
+        assert_theme(&cx, markdown, "fn main() {}\n", "rust", MarkdownCodeTheme::InspiredGitHub);
+        assert_theme(&cx, markdown, "plain text\n", "", MarkdownCodeTheme::InspiredGitHub);
+        let other_label =
+            assert_theme(&cx, other, "fn other() {}\n", "rust", MarkdownCodeTheme::Base16OceanDark);
+        assert_theme(
+            &cx,
+            static_theme,
+            "fn light() {}\n",
+            "rust",
+            MarkdownCodeTheme::Base16OceanLight,
+        );
+
+        theme.set(MarkdownCodeTheme::SolarizedDark);
+        crate::systems::binding_system(&mut cx);
+        crate::systems::binding_system(&mut cx);
+        assert_theme(&cx, markdown, "fn main() {}\n", "rust", MarkdownCodeTheme::SolarizedDark);
+        assert_theme(&cx, markdown, "plain text\n", "", MarkdownCodeTheme::SolarizedDark);
+        assert_eq!(
+            assert_theme(&cx, other, "fn other() {}\n", "rust", MarkdownCodeTheme::Base16OceanDark),
+            other_label
+        );
+        assert_eq!(cx.style.role.get(checkbox), Some(&Role::CheckBox));
+    }
+
+    #[test]
+    fn built_in_code_themes_have_foreground_and_background() {
+        for theme in [
+            MarkdownCodeTheme::Base16OceanDark,
+            MarkdownCodeTheme::Base16OceanLight,
+            MarkdownCodeTheme::Base16EightiesDark,
+            MarkdownCodeTheme::Base16MochaDark,
+            MarkdownCodeTheme::InspiredGitHub,
+            MarkdownCodeTheme::SolarizedDark,
+            MarkdownCodeTheme::SolarizedLight,
+        ] {
+            assert!(theme.theme().settings.foreground.is_some(), "{theme:?}");
+            assert!(theme.theme().settings.background.is_some(), "{theme:?}");
+        }
     }
 
     #[test]

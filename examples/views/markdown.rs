@@ -86,7 +86,8 @@ Tables support header and body rows:
 | February | $80     | Small purchase |
 | March    | $420    | Saved extra    |
 "#,
-                );
+                )
+                .code_theme(MarkdownCodeTheme::InspiredGitHub);
             });
         })
         .title(Localized::new("view-title-markdown"))
