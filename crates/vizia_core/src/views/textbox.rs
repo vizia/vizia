@@ -308,14 +308,16 @@ where
                 let entity = handle.entity();
                 let mut display_text = String::new();
                 let mut display_overflow = false;
+                let mut width = None;
                 let mut handle = handle.modify(|textbox| {
                     textbox.real_text = txt.clone();
                     textbox.show_placeholder.set_if_changed(txt.is_empty());
                     display_text = textbox.display_text_from_real();
                     display_overflow = !textbox.edit;
+                    width = textbox.last_width.get();
                 });
                 let cx = handle.context();
-                let align = push_editor_text_and_rebuild(entity, cx, &display_text, display_overflow);
+                let align = push_editor_text_and_rebuild(entity, cx, &display_text, display_overflow, width);
                 handle.modify(|textbox| textbox.last_align.set(Some(align)));
             });
         })
@@ -1212,13 +1214,15 @@ where
             let new_mask = mask.get().into();
             let mut display_text = String::new();
             let mut display_overflow = false;
+            let mut width = None;
             handle = handle.modify(|textbox| {
                 textbox.mask_char.set_if_changed(new_mask);
                 display_text = textbox.display_text_from_real();
                 display_overflow = !textbox.edit;
+                width = textbox.last_width.get();
             });
             let cx = handle.context();
-            let align = push_editor_text_and_rebuild(entity, cx, &display_text, display_overflow);
+            let align = push_editor_text_and_rebuild(entity, cx, &display_text, display_overflow, width);
             handle.modify(|textbox| textbox.last_align.set(Some(align)));
         })
     }
@@ -1234,6 +1238,7 @@ where
             let new_visible = visible.get().into();
             let mut display_text = String::new();
             let mut display_overflow = false;
+            let mut width = None;
             let mut changed = false;
 
             handle = handle.modify(|textbox| {
@@ -1241,13 +1246,14 @@ where
                     textbox.mask_visible = new_visible;
                     display_text = textbox.display_text_from_real();
                     display_overflow = !textbox.edit;
+                    width = textbox.last_width.get();
                     changed = true;
                 }
             });
 
             if changed {
                 let cx = handle.context();
-                let align = push_editor_text_and_rebuild(entity, cx, &display_text, display_overflow);
+                let align = push_editor_text_and_rebuild(entity, cx, &display_text, display_overflow, width);
                 handle.modify(|textbox| textbox.last_align.set(Some(align)));
             }
         })
@@ -1303,6 +1309,7 @@ fn push_editor_text_and_rebuild(
     cx: &mut Context,
     display: &str,
     display_overflow: bool,
+    width: Option<f32>,
 ) -> parley::Alignment {
     if let Some(mut driver) = cx.text_context.editor_driver(entity) {
         let old_display = driver.editor.raw_text();
@@ -1339,7 +1346,7 @@ fn push_editor_text_and_rebuild(
             display_overflow,
         );
         let mut shaped = ShapedText::new(pre_shaped);
-        shaped.layout(f32::MAX);
+        shaped.layout(width.unwrap_or(f32::MAX));
         cx.text_context.text_shaped.insert(entity, shaped);
     }
 
@@ -1832,9 +1839,10 @@ mod tests {
     fn long_word_textbox_drawing_keeps_editor_line_breaks_after_layout() {
         let mut cx = Context::new();
         cx.windows.insert(Entity::root(), Default::default());
+        let value = Signal::new("supercalifragilisticexpialidocious short next".to_string());
         let entity = Textbox::new_multiline(
             &mut cx,
-            Signal::new("supercalifragilisticexpialidocious short next".to_string()),
+            value,
             true,
         )
         .width(Pixels(55.0))
@@ -1855,6 +1863,17 @@ mod tests {
         let shaped = backend.0.text_context.text_shaped.get(entity).unwrap();
         assert!(shaped.min_intrinsic_width() > 55.0);
         assert!(expected.len() > 1);
+        let actual = shaped.pre_shaped.parley_layout.lines()
+            .map(|line| line.text_range())
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+
+        value.set("anotherlongunbreakableword short next words".to_string());
+        crate::systems::binding_system(&mut backend.0);
+        let mut driver = backend.0.text_context.editor_driver(entity).unwrap();
+        let expected = driver.layout().lines().map(|line| line.text_range()).collect::<Vec<_>>();
+        drop(driver);
+        let shaped = backend.0.text_context.text_shaped.get(entity).unwrap();
         let actual = shaped.pre_shaped.parley_layout.lines()
             .map(|line| line.text_range())
             .collect::<Vec<_>>();
