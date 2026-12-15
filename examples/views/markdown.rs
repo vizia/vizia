@@ -20,6 +20,8 @@ This continues the same paragraph on a new rendered line.
 >
 > They can also contain multiple paragraphs.
 
+---
+
 ## Headings
 
 ### Heading level three

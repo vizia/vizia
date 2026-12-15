@@ -66,6 +66,10 @@ fn parse_node<'a>(
             .width(Stretch(1.0));
         }
 
+        NodeValue::ThematicBreak => {
+            Divider::horizontal(cx);
+        }
+
         NodeValue::Heading(heading) => {
             Label::rich(cx, "", |cx| {
                 for child in node.children() {
