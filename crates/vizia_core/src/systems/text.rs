@@ -219,6 +219,9 @@ fn layout_span_with_width(
 
     let iter = LayoutChildIterator::new(tree, entity);
     for child in iter {
+        if !style.text_span.get(child).copied().unwrap_or_default() {
+            continue;
+        }
         let child_bounds = layout_span_with_width(style, cache, tree, child, shaped, origin, width);
         if bounds.width() == 0.0 && bounds.height() == 0.0 {
             bounds = child_bounds;

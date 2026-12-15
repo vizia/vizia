@@ -970,6 +970,50 @@ mod tests {
     }
 
     #[test]
+    fn span_layout_does_not_overwrite_nested_label_spans() {
+        use crate::prelude::*;
+        use std::cell::Cell;
+
+        let mut cx = Context::default();
+        let inner_label = Cell::new(Entity::null());
+        let inner_span = Cell::new(Entity::null());
+        let outer_span = Cell::new(Entity::null());
+        let nested_span = Cell::new(Entity::null());
+        let outer = Label::rich(&mut cx, "outer ", |cx| {
+            outer_span.set(TextSpan::new(cx, "", |cx| {
+                nested_span.set(TextSpan::new(cx, "nested", |_| {}).entity());
+            }).entity());
+            inner_label.set(Label::rich(cx, "inner ", |cx| {
+                inner_span.set(TextSpan::new(cx, "link", |_| {}).entity());
+            }).entity());
+        }).entity();
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        let shape = |cx: &mut Context, entity| {
+            let pre = super::build_pre_shaped_text(entity, &mut cx.style, &cx.tree, &mut cx.text_context);
+            let mut shaped = crate::text::shaped_text::ShapedText::new(pre);
+            shaped.layout(200.0);
+            shaped
+        };
+        let outer_shaped = shape(&mut cx, outer);
+        let inner_shaped = shape(&mut cx, inner_label.get());
+        let bounds = BoundingBox { x: 0.0, y: 0.0, w: 200.0, h: 40.0 };
+        cx.cache.set_bounds(outer, bounds);
+        cx.cache.set_bounds(inner_label.get(), bounds);
+        crate::systems::text::layout_span(
+            &mut cx.style, &mut cx.cache, &cx.tree, inner_label.get(), &inner_shaped, (100.0, 40.0),
+        );
+        let inner_bounds = cx.cache.get_bounds(inner_span.get());
+        assert!(inner_bounds.width() > 0.0);
+        crate::systems::text::layout_span(
+            &mut cx.style, &mut cx.cache, &cx.tree, outer, &outer_shaped, (0.0, 0.0),
+        );
+        assert_eq!(cx.cache.get_bounds(inner_span.get()), inner_bounds);
+        assert_eq!(cx.cache.get_bounds(outer_span.get()), cx.cache.get_bounds(nested_span.get()));
+        assert!(cx.cache.get_bounds(nested_span.get()).width() > 0.0);
+    }
+
+    #[test]
     fn rich_rtl_runs_are_painted_in_visual_order() {
         use crate::prelude::*;
 
