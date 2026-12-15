@@ -32,6 +32,7 @@ impl Markdown {
                 options.extension.strikethrough = true;
                 options.extension.table = true;
                 options.extension.tasklist = true;
+                options.extension.autolink = true;
 
                 // Parse the document into a root `AstNode`
                 let root = parse_document(&arena, document, &options);
@@ -486,5 +487,34 @@ mod tests {
         assert_eq!(text_alignment(TableAlignment::Center), TextAlign::Center);
         assert_eq!(text_alignment(TableAlignment::Right), TextAlign::Right);
         assert_eq!(text_alignment(TableAlignment::None), TextAlign::Left);
+    }
+
+    #[test]
+    fn autolinks_parse_urls_and_email_addresses() {
+        let arena = Arena::new();
+        let mut options = Options::default();
+        options.extension.autolink = true;
+        let root = parse_document(
+            &arena,
+            "Visit https://example.com, www.example.org, or email dev@example.com.",
+            &options,
+        );
+        let paragraph = root.children().next().expect("paragraph node");
+        let urls = paragraph
+            .children()
+            .filter_map(|node| match &node.data.borrow().value {
+                NodeValue::Link(link) => Some(link.url.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            urls,
+            [
+                "https://example.com".to_string(),
+                "http://www.example.org".to_string(),
+                "mailto:dev@example.com".to_string()
+            ]
+        );
     }
 }
