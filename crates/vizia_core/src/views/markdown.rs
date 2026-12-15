@@ -202,7 +202,7 @@ fn parse_node<'a>(
         }
 
         NodeValue::Image(link) => {
-            Image::new(cx, link.url.clone()).name(image_alt_text(node));
+            Image::new(cx, link.url.clone()).role(Role::Image).name(image_alt_text(node));
         }
 
         NodeValue::CodeBlock(code_block) => {
@@ -438,7 +438,9 @@ fn render_inline_content<'a>(
                         _ => None,
                     }
                 });
-                let image_view = Image::new(cx, image.url.clone()).name(image_alt_text(part.node));
+                let image_view = Image::new(cx, image.url.clone())
+                    .role(Role::Image)
+                    .name(image_alt_text(part.node));
                 if let Some(url) = link {
                     image_view
                         .role(Role::Link)
@@ -609,6 +611,7 @@ fn render_task_item<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accessibility::IntoNode;
     use vizia_storage::TreeIterator;
 
     #[test]
@@ -702,6 +705,30 @@ mod tests {
         let image = paragraph.children().next().expect("image node");
 
         assert_eq!(image_alt_text(image), "a bold image");
+    }
+
+    #[test]
+    fn images_expose_alt_text_and_their_accessibility_role() {
+        for (document, expected_role) in [
+            ("![alt](image.png)", Role::Image),
+            ("*![alt](image.png)*", Role::Image),
+            ("[![alt](image.png)](https://example.com)", Role::Link),
+        ] {
+            let mut cx = Context::default();
+            let markdown = Markdown::new(&mut cx, document).entity();
+            let image = TreeIterator::subtree(&cx.tree, markdown)
+                .find(|entity| cx.style.name.get(*entity).is_some_and(|name| name == "alt"))
+                .expect("image with alt text");
+            let update = crate::systems::initial_accessibility_system(&mut cx);
+            let node = update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == image.accesskit_id())
+                .map(|(_, node)| node)
+                .expect("accessible image");
+            assert_eq!(node.role(), expected_role);
+            assert_eq!(node.label(), Some("alt"));
+        }
     }
 
     #[test]
