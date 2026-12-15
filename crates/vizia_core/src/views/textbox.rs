@@ -1454,6 +1454,44 @@ mod tests {
     }
 
     #[test]
+    fn ending_edit_cancels_active_preedit() {
+        for (text, mask, expected) in [
+            ("abc", None, "abc"),
+            ("abc", Some('*'), "***"),
+            ("", None, "hint"),
+        ] {
+            for blur in [false, true] {
+                let mut cx = Context::new();
+                cx.windows.insert(Entity::root(), Default::default());
+                let entity = Textbox::new(&mut cx, Signal::new(text.to_string()))
+                    .placeholder("hint")
+                    .mask_char(mask)
+                    .entity();
+                crate::systems::binding_system(&mut cx);
+                cx.emit_to(entity, TextEvent::StartEdit);
+                EventManager::new().flush_events(&mut cx, |_| {});
+                if !text.is_empty() {
+                    cx.text_context.editor_driver(entity).unwrap().select_byte_range(1, 2);
+                }
+                cx.emit_to(entity, TextEvent::UpdatePreedit("xy".into(), Some((2, 2))));
+                EventManager::new().flush_events(&mut cx, |_| {});
+                assert!(cx.text_context.plain_editors.get(entity).unwrap().is_composing());
+
+                cx.emit_to(entity, if blur { TextEvent::Blur } else { TextEvent::EndEdit });
+                EventManager::new().flush_events(&mut cx, |_| {});
+                let editor = cx.text_context.plain_editors.get(entity).unwrap();
+                assert!(!editor.is_composing());
+                assert_eq!(editor.raw_text(), expected);
+                assert_eq!(cx.text_context.text_shaped.get(entity).unwrap().pre_shaped.text, expected);
+                let view = cx.views.get(&entity).unwrap()
+                    .downcast_ref::<Textbox<Signal<String>, String>>().unwrap();
+                assert_eq!(view.real_text, text);
+                assert!(!view.edit);
+            }
+        }
+    }
+
+    #[test]
     fn trailing_newline_contributes_an_empty_line_to_height() {
         for text in ["a\n", "\n"] {
             let mut cx = Context::new();
@@ -2818,6 +2856,11 @@ where
             }
 
             TextEvent::EndEdit => {
+                if cx.text_context.plain_editors.get(cx.current)
+                    .is_some_and(|editor| editor.is_composing())
+                {
+                    self.clear_preedit(cx);
+                }
                 self.edit = false;
                 self.last_generation.set(None);
                 cx.release();
