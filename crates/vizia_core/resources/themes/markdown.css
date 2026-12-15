@@ -101,7 +101,7 @@ markdown .li .h6 {
     padding: 0px;
 }
 
-markdown .li .p {
+markdown .p.tight {
     padding-top: 0px;
     padding-bottom: 0px;
 }

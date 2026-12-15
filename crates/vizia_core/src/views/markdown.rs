@@ -408,13 +408,14 @@ fn render_inline_content<'a>(
     class: &'static str,
     alignment: Option<TextAlign>,
 ) {
+    let tight = is_tight_list_paragraph(node);
     let children = node.children().collect::<Vec<_>>();
     if !children.iter().any(|child| contains_image(child)) {
         let parts = children
             .into_iter()
             .map(|node| InlinePart { node, wrappers: Vec::new() })
             .collect::<Vec<_>>();
-        render_inline_label(cx, &parts, list_level, class, alignment);
+        render_inline_label(cx, &parts, list_level, class, alignment, tight);
         return;
     }
 
@@ -428,7 +429,7 @@ fn render_inline_content<'a>(
         for part in &parts {
             if let NodeValue::Image(image) = &part.node.data.borrow().value {
                 if !text_parts.is_empty() {
-                    render_inline_label(cx, &text_parts, list_level, class, alignment);
+                    render_inline_label(cx, &text_parts, list_level, class, alignment, tight);
                     text_parts.clear();
                 }
                 let link = part.wrappers.iter().rev().find_map(|wrapper| {
@@ -453,11 +454,24 @@ fn render_inline_content<'a>(
             }
         }
         if !text_parts.is_empty() {
-            render_inline_label(cx, &text_parts, list_level, class, alignment);
+            render_inline_label(cx, &text_parts, list_level, class, alignment, tight);
         }
     })
     .width(Stretch(1.0))
     .height(Auto);
+}
+
+fn is_tight_list_paragraph<'a>(node: &'a MarkdownNode<'a>) -> bool {
+    if !matches!(node.data.borrow().value, NodeValue::Paragraph) {
+        return false;
+    }
+    let Some(item) = node.parent() else { return false };
+    if !matches!(item.data.borrow().value, NodeValue::Item(_) | NodeValue::TaskItem(_)) {
+        return false;
+    }
+    item.parent().is_some_and(
+        |list| matches!(&list.data.borrow().value, NodeValue::List(list) if list.tight),
+    )
 }
 
 fn open_markdown_link(url: &str, opener: impl FnOnce(&str) -> std::io::Result<()>) {
@@ -472,13 +486,15 @@ fn render_inline_label<'a>(
     list_level: usize,
     class: &'static str,
     alignment: Option<TextAlign>,
+    tight: bool,
 ) {
     let label = Label::rich(cx, "", |cx| {
         for part in parts {
             render_wrapped_inline(cx, part.node, &part.wrappers, list_level);
         }
     })
-    .class(class);
+    .class(class)
+    .toggle_class("tight", tight);
     if let Some(alignment) = alignment {
         label.width(Stretch(1.0)).text_align(alignment);
     }
@@ -619,6 +635,47 @@ mod tests {
         assert_eq!(list_marker(period_list, 0), "3. ");
         assert_eq!(list_marker(period_list, 1), "4. ");
         assert_eq!(list_marker(paren_list, 0), "3) ");
+    }
+
+    #[test]
+    fn tight_and_loose_list_paragraphs_keep_their_own_spacing() {
+        let mut cx = Context::default();
+        cx.add_stylesheet(include_str!("../../resources/themes/markdown.css")).unwrap();
+        let markdown = Markdown::new(
+            &mut cx,
+            "- Tight item\n- [ ] Tight task\n\n\
+             # Separation\n\n\
+             - Loose first\n\n  Loose second\n\n  - Nested tight\n  - Nested item\n\n\
+             - Loose sibling\n",
+        )
+        .entity();
+        crate::systems::style_system(&mut cx);
+
+        for (text, padding) in [
+            ("Tight item", 0.0),
+            ("Tight task", 0.0),
+            ("Loose first", 16.0),
+            ("Loose second", 16.0),
+            ("Nested tight", 0.0),
+            ("Nested item", 0.0),
+            ("Loose sibling", 16.0),
+        ] {
+            let span = TreeIterator::subtree(&cx.tree, markdown)
+                .find(|entity| cx.style.text.get(*entity).is_some_and(|value| value == text))
+                .unwrap_or_else(|| panic!("missing text: {text}"));
+            let label = cx.tree.get_parent(span).expect("paragraph label");
+            let expected = Some(Pixels(padding));
+            assert_eq!(
+                cx.style.padding_top.get_resolved(label, &cx.style.custom_units_props),
+                expected,
+                "{text}"
+            );
+            assert_eq!(
+                cx.style.padding_bottom.get_resolved(label, &cx.style.custom_units_props),
+                expected,
+                "{text}"
+            );
+        }
     }
 
     #[test]

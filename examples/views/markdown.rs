@@ -41,6 +41,14 @@ This continues the same paragraph on a new rendered line.
     - This is a third-level item.
 - The list continues after nested items.
 
+## Loose lists
+
+- An item can contain multiple paragraphs.
+
+  This paragraph remains separate from the first.
+
+- Other items retain paragraph spacing too.
+
 ## Ordered lists
 
 3. Ordered lists keep their starting number.
