@@ -393,7 +393,7 @@ fn render_inline_wrapper<'a>(
                 .cursor(CursorIcon::Hand)
                 .pointer_events(PointerEvents::Auto)
                 .on_press(move |_| {
-                    open::that(url.as_str()).unwrap();
+                    open_markdown_link(&url, |url| open::that(url));
                 })
                 .class("link");
         }
@@ -445,7 +445,7 @@ fn render_inline_content<'a>(
                         .cursor(CursorIcon::Hand)
                         .pointer_events(PointerEvents::Auto)
                         .on_press(move |_| {
-                            open::that(url.as_str()).unwrap();
+                            open_markdown_link(&url, |url| open::that(url));
                         });
                 }
             } else {
@@ -458,6 +458,12 @@ fn render_inline_content<'a>(
     })
     .width(Stretch(1.0))
     .height(Auto);
+}
+
+fn open_markdown_link(url: &str, opener: impl FnOnce(&str) -> std::io::Result<()>) {
+    if let Err(error) = opener(url) {
+        log::warn!("Failed to open Markdown link {url:?}: {error}");
+    }
 }
 
 fn render_inline_label<'a>(
@@ -588,6 +594,17 @@ fn render_task_item<'a>(
 mod tests {
     use super::*;
     use vizia_storage::TreeIterator;
+
+    #[test]
+    fn link_open_errors_do_not_panic() {
+        let called = std::cell::Cell::new(false);
+        open_markdown_link("test:unavailable", |url| {
+            assert_eq!(url, "test:unavailable");
+            called.set(true);
+            Err(std::io::Error::other("no handler"))
+        });
+        assert!(called.get());
+    }
 
     #[test]
     fn ordered_list_markers_preserve_start_and_delimiter() {
