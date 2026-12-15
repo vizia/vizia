@@ -1,11 +1,19 @@
 #![cfg(feature = "markdown")]
 
 use std::cell::RefCell;
+use std::sync::LazyLock;
 
 use comrak::nodes::{Ast, ListDelimType, ListType, NodeList, NodeTaskItem, NodeValue};
 use comrak::{Arena, Options, parse_document};
+use syntect::easy::HighlightLines;
+use syntect::highlighting::ThemeSet;
+use syntect::parsing::SyntaxSet;
+use syntect::util::LinesWithEndings;
 
 use crate::prelude::*;
+
+static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+static THEME_SET: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
 
 /// A view which parses and displays markdown as rich text.
 pub struct Markdown {}
@@ -158,10 +166,14 @@ fn parse_node<'a>(
         }
 
         NodeValue::CodeBlock(code_block) => {
-            let mut code = code_block.literal.to_owned();
-            code.pop().unwrap();
-            ScrollView::new(cx, |cx| {
-                Label::new(cx, code).class("code");
+            let code = highlight_code(&code_block.info, &code_block.literal);
+            ScrollView::new(cx, move |cx| {
+                Label::rich(cx, "", |cx| {
+                    for (text, color) in &code {
+                        TextSpan::new(cx, text, |_| {}).color(*color);
+                    }
+                })
+                .class("code");
             })
             .show_vertical_scrollbar(false)
             .height(Auto)
@@ -227,6 +239,40 @@ fn parse_node<'a>(
 
         _ => {}
     }
+}
+
+fn highlight_code(language: &str, code: &str) -> Vec<(String, Color)> {
+    let token = language.split_whitespace().next().unwrap_or_default();
+    let syntax = SYNTAX_SET
+        .find_syntax_by_token(token)
+        .unwrap_or_else(|| SYNTAX_SET.find_syntax_plain_text());
+    let theme = &THEME_SET.themes["base16-ocean.dark"];
+    let mut highlighter = HighlightLines::new(syntax, theme);
+    let mut spans: Vec<(String, Color)> = Vec::new();
+
+    for line in LinesWithEndings::from(code) {
+        match highlighter.highlight_line(line, &SYNTAX_SET) {
+            Ok(ranges) => {
+                for (style, text) in ranges {
+                    let color =
+                        Color::rgb(style.foreground.r, style.foreground.g, style.foreground.b);
+                    if let Some((previous_text, previous_color)) = spans.last_mut() {
+                        if *previous_color == color {
+                            previous_text.push_str(text);
+                            continue;
+                        }
+                    }
+                    spans.push((text.to_owned(), color));
+                }
+            }
+            Err(error) => {
+                log::warn!("Failed to highlight Markdown code block: {error}");
+                return vec![(code.to_owned(), Color::rgb(0x2b, 0x30, 0x3b))];
+            }
+        }
+    }
+
+    spans
 }
 
 fn render_paragraph<'a>(
@@ -385,5 +431,15 @@ mod tests {
         let image = paragraph.children().next().expect("image node");
 
         assert_eq!(image_alt_text(image), "a bold image");
+    }
+
+    #[test]
+    fn code_highlighting_preserves_text_and_styles_language_tokens() {
+        let code = "fn main() {\n    println!(\"hello\");\n}\n";
+        let spans = highlight_code("rust", code);
+        let rendered = spans.iter().map(|(text, _)| text.as_str()).collect::<String>();
+
+        assert_eq!(rendered, code);
+        assert!(spans.len() > 1);
     }
 }
