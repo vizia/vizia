@@ -61,6 +61,11 @@ markdown .blockquote {
     padding-left: 12px;
 }
 
+markdown .thematic-break {
+    padding-top: 12px;
+    padding-bottom: 12px;
+}
+
 markdown .emph {
     font-slant: italic;
 }
@@ -99,6 +104,11 @@ markdown .li .h6 {
 markdown .li .p {
     padding-top: 0px;
     padding-bottom: 0px;
+}
+
+markdown .task-li {
+    gap: 8px;
+    padding-bottom: 8px;
 }
 
 .testy {

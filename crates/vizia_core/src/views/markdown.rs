@@ -73,7 +73,12 @@ fn parse_node<'a>(
         }
 
         NodeValue::ThematicBreak => {
-            Divider::horizontal(cx);
+            VStack::new(cx, |cx| {
+                Divider::horizontal(cx);
+            })
+            .class("thematic-break")
+            .width(Stretch(1.0))
+            .height(Auto);
         }
 
         NodeValue::Heading(heading) => {
@@ -161,11 +166,7 @@ fn parse_node<'a>(
         }
 
         NodeValue::Image(link) => {
-            Image::new(cx, link.url.clone())
-                .width(Pixels(240.0))
-                .height(Pixels(180.0))
-                .background_size(vec![BackgroundSize::Contain])
-                .name(image_alt_text(node));
+            Image::new(cx, link.url.clone()).name(image_alt_text(node));
         }
 
         NodeValue::CodeBlock(code_block) => {
@@ -438,6 +439,7 @@ fn render_task_item<'a>(
         .height(Auto);
     })
     .class("li")
+    .class("task-li")
     .alignment(Alignment::TopLeft)
     .height(Auto);
 }
