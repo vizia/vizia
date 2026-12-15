@@ -127,10 +127,6 @@ impl Node for Entity {
             //     f32::MAX
             // };
 
-            if !is_editor {
-                shaped.layout(f32::MAX);
-            }
-
             let padding_left = store
                 .padding_left
                 .get_resolved(*self, &store.custom_units_props)
