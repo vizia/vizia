@@ -705,9 +705,7 @@ where
         }
 
         self.show_placeholder.set(self.real_text.is_empty());
-        if self.show_placeholder.get() {
-            self.resync_display_text(cx);
-        }
+        self.resync_display_text(cx);
         cx.style.needs_access_update(entity);
         self.rebuild_shaped_cache(cx);
     }
@@ -1519,6 +1517,33 @@ mod tests {
             .unwrap()
             .downcast_ref::<Textbox<Signal<String>, String>>()
             .unwrap();
+        assert_eq!(view.real_text, "e\u{301}");
+        let editor = cx.text_context.plain_editors.get(entity).unwrap();
+        assert_eq!(editor.raw_text(), "*");
+        assert_eq!(editor.raw_selection().text_range(), 1..1);
+    }
+
+    #[test]
+    fn masked_deletion_that_joins_graphemes_regenerates_display() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        let entity = Textbox::new_multiline(
+            &mut cx,
+            Signal::new("e\n\u{301}".to_string()),
+            true,
+        )
+        .mask_char(Some('*'))
+        .entity();
+        crate::systems::binding_system(&mut cx);
+        assert_eq!(cx.text_context.plain_editors.get(entity).unwrap().raw_text(), "*\n*");
+        cx.emit_to(entity, TextEvent::StartEdit);
+        EventManager::new().flush_events(&mut cx, |_| {});
+        cx.text_context.editor_driver(entity).unwrap().select_byte_range(1, 2);
+        cx.emit_to(entity, TextEvent::DeleteText(DeleteMovement::ForwardGrapheme));
+        EventManager::new().flush_events(&mut cx, |_| {});
+
+        let view = cx.views.get(&entity).unwrap()
+            .downcast_ref::<Textbox<Signal<String>, String>>().unwrap();
         assert_eq!(view.real_text, "e\u{301}");
         let editor = cx.text_context.plain_editors.get(entity).unwrap();
         assert_eq!(editor.raw_text(), "*");
