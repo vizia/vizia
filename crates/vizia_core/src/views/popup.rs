@@ -505,13 +505,11 @@ impl PopoverModifiers for Handle<'_, Popover> {
         F: 'static + Fn(&mut EventContext),
     {
         let focus_event = Arc::new(f);
-        self.cx.with_current(self.entity, |cx| {
-            cx.modify(|popover: &mut Popover| {
-                popover.on_blur = Some(focus_event.clone());
-            });
+        let popover = self.modify(|popover: &mut Popover| {
+            popover.on_blur = Some(focus_event.clone());
         });
         let focus_event = focus_event.clone();
-        self.cx.with_current(self.entity, |cx| {
+        popover.cx.with_current(popover.entity, |cx| {
             cx.add_listener(move |_: &mut Popover, cx, event| {
                 event.map(|window_event, meta| match window_event {
                     WindowEvent::MouseDown(_) => {
@@ -528,7 +526,7 @@ impl PopoverModifiers for Handle<'_, Popover> {
             });
         });
 
-        self
+        popover
     }
 }
 
