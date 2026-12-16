@@ -206,8 +206,8 @@ impl View for Dropdown {
 
             // Assistive technologies expand and collapse the dropdown.
             WindowEvent::ActionRequest(request) => match request.action {
-                Action::Expand => self.is_open.set_if_changed(true),
-                Action::Collapse => self.is_open.set_if_changed(false),
+                Action::Expand => cx.emit(PopupEvent::Open),
+                Action::Collapse => cx.emit(PopupEvent::Close),
                 _ => {}
             },
 
@@ -243,8 +243,23 @@ impl View for Dropdown {
             }
 
             PopupEvent::Switch => {
-                self.is_open.set(!self.is_open.get());
-
+                if self.is_open.get() {
+                    let focused = cx.focused();
+                    if focused.is_descendant_of(cx.tree, cx.current())
+                        && self.opened_from.is_descendant_of(cx.tree, cx.current())
+                    {
+                        cx.with_current(self.opened_from, |cx| cx.focus());
+                    }
+                    self.is_open.set_if_changed(false);
+                } else {
+                    let focused = cx.focused();
+                    self.opened_from = if focused.is_descendant_of(cx.tree, cx.current()) {
+                        focused
+                    } else {
+                        Entity::null()
+                    };
+                    self.is_open.set_if_changed(true);
+                }
                 meta.consume();
             }
         });
