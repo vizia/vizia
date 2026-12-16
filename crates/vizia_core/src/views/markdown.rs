@@ -552,14 +552,43 @@ fn list_marker(list: NodeList, item_index: usize) -> String {
     }
 }
 
+fn first_block_marker_class<'a>(node: &'a MarkdownNode<'a>) -> Option<&'static str> {
+    let first = node.first_child()?;
+    match &first.data.borrow().value {
+        NodeValue::BlockQuote
+        | NodeValue::List(_)
+        | NodeValue::Item(_)
+        | NodeValue::TaskItem(_) => first_block_marker_class(first),
+        NodeValue::Paragraph if !is_tight_list_paragraph(first) => {
+            let mut parts = Vec::new();
+            for child in first.children() {
+                collect_inline_parts(child, &mut Vec::new(), &mut parts);
+            }
+            parts
+                .first()
+                .filter(|part| !matches!(part.node.data.borrow().value, NodeValue::Image(_)))
+                .map(|_| "paragraph-first")
+        }
+        NodeValue::CodeBlock(_) => Some("code-first"),
+        NodeValue::Table(_) => Some("table-first"),
+        _ => None,
+    }
+}
+
 fn render_list_item<'a>(
     cx: &mut Context,
     node: &'a comrak::arena_tree::Node<'a, RefCell<Ast>>,
     list_level: usize,
     marker: String,
 ) {
+    let marker_class = first_block_marker_class(node);
     HStack::new(cx, |cx| {
-        Label::new(cx, marker).width(Auto);
+        VStack::new(cx, |cx| {
+            Label::new(cx, marker).width(Auto);
+        })
+        .class("list-marker")
+        .width(Auto)
+        .height(Auto);
         VStack::new(cx, |cx| {
             for child in node.children() {
                 parse_node(cx, child, list_level + 1);
@@ -568,6 +597,9 @@ fn render_list_item<'a>(
         .height(Auto);
     })
     .class("li")
+    .toggle_class("paragraph-first", marker_class == Some("paragraph-first"))
+    .toggle_class("code-first", marker_class == Some("code-first"))
+    .toggle_class("table-first", marker_class == Some("table-first"))
     .alignment(Alignment::TopLeft)
     .height(Auto);
 }
@@ -581,6 +613,7 @@ fn render_task_item<'a>(
 ) {
     let checked = task.symbol.is_some();
     let checked_state = Signal::new(checked);
+    let marker_class = first_block_marker_class(node);
     let mut name = String::new();
     if let Some(paragraph) =
         node.children().find(|child| matches!(child.data.borrow().value, NodeValue::Paragraph))
@@ -590,11 +623,21 @@ fn render_task_item<'a>(
 
     HStack::new(cx, |cx| {
         if !marker.is_empty() {
-            Label::new(cx, marker).width(Auto);
+            VStack::new(cx, |cx| {
+                Label::new(cx, marker).width(Auto);
+            })
+            .class("list-marker")
+            .width(Auto)
+            .height(Auto);
         }
-        Checkbox::new(cx, checked_state)
-            .name(name)
-            .on_toggle(move |_| checked_state.set(!checked_state.get()));
+        VStack::new(cx, |cx| {
+            Checkbox::new(cx, checked_state)
+                .name(name)
+                .on_toggle(move |_| checked_state.set(!checked_state.get()));
+        })
+        .class("list-marker")
+        .width(Auto)
+        .height(Auto);
         VStack::new(cx, |cx| {
             for child in node.children() {
                 parse_node(cx, child, list_level + 1);
@@ -604,6 +647,9 @@ fn render_task_item<'a>(
     })
     .class("li")
     .class("task-li")
+    .toggle_class("paragraph-first", marker_class == Some("paragraph-first"))
+    .toggle_class("code-first", marker_class == Some("code-first"))
+    .toggle_class("table-first", marker_class == Some("table-first"))
     .alignment(Alignment::TopLeft)
     .height(Auto);
 }
@@ -679,6 +725,146 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn list_markers_align_with_the_first_block() {
+        use crate::backend::BackendContext;
+
+        for (document, text, checkbox) in [
+            ("- Tight bullet\n- Next\n", "Tight bullet", false),
+            ("- Loose bullet\n\n- Next\n", "Loose bullet", false),
+            ("3. Loose ordered\n\n4. Next\n", "Loose ordered", false),
+            ("- [ ] Loose task\n\n- [ ] Next\n", "Loose task", true),
+            ("3. [ ] Loose ordered task\n\n4. [ ] Next\n", "Loose ordered task", true),
+            ("- ## Heading item\n\n- Next\n", "Heading item", false),
+            ("- Parent\n\n  - Nested tight\n  - More\n\n- Next\n", "Nested tight", false),
+            ("- > Quoted text\n", "Quoted text", false),
+            ("- \n  - Nested first\n\n  - More\n", "Nested first", false),
+            ("- ```text\n  Code text\n  ```\n", "Code text", false),
+            ("- | Table text |\n  | --- |\n  | Cell |\n", "Table text", false),
+        ] {
+            for scale in [1.0, 2.0] {
+                let mut cx = Context::default();
+                cx.windows.insert(Entity::root(), Default::default());
+                cx.add_stylesheet(include_str!("../../resources/themes/default_layout.css"))
+                    .unwrap();
+                cx.add_stylesheet(include_str!("../../resources/themes/markdown.css")).unwrap();
+                if text == "Loose ordered" {
+                    cx.add_stylesheet("markdown { --markdown-paragraph-padding-top: 24px; }")
+                        .unwrap();
+                }
+                let markdown = Markdown::new(&mut cx, document).entity();
+                let span = TreeIterator::subtree(&cx.tree, markdown)
+                    .find(|entity| {
+                        cx.style.text.get(*entity).is_some_and(|value| value.trim_end() == text)
+                    })
+                    .unwrap_or_else(|| panic!("missing text for {document:?}"));
+                let paragraph = cx.tree.get_parent(span).expect("paragraph");
+                let mut content = paragraph;
+                let item = loop {
+                    let parent = cx.tree.get_parent(content).expect("list item");
+                    if cx.style.classes.get(parent).is_some_and(|classes| classes.contains("li")) {
+                        break parent;
+                    }
+                    content = parent;
+                };
+                let mut controls = item
+                    .child_iter(&cx.tree)
+                    .filter(|entity| *entity != content)
+                    .flat_map(|wrapper| TreeIterator::subtree(&cx.tree, wrapper).skip(1))
+                    .filter(|entity| {
+                        cx.style.role.get(*entity) == Some(&Role::CheckBox)
+                            || cx.style.text.get(*entity).is_some()
+                    })
+                    .collect::<Vec<_>>();
+                if text == "Nested first" {
+                    let mut ancestor = item;
+                    loop {
+                        ancestor = cx.tree.get_parent(ancestor).expect("outer list item");
+                        if cx
+                            .style
+                            .classes
+                            .get(ancestor)
+                            .is_some_and(|classes| classes.contains("li"))
+                        {
+                            let wrapper = ancestor.child_iter(&cx.tree).next().unwrap();
+                            controls.push(wrapper.child_iter(&cx.tree).next().unwrap());
+                            break;
+                        }
+                    }
+                }
+                assert!(!controls.is_empty(), "{document}");
+                assert_eq!(
+                    controls
+                        .iter()
+                        .any(|entity| cx.style.role.get(*entity) == Some(&Role::CheckBox)),
+                    checkbox,
+                    "{document}"
+                );
+
+                let mut backend = BackendContext::new(cx);
+                backend.set_scale_factor(scale);
+                backend.set_window_size(Entity::root(), 800.0, 600.0);
+                backend.process_style_updates();
+                backend.process_visual_updates();
+                let cx = &backend.0;
+                let padding = match cx
+                    .style
+                    .padding_top
+                    .get_resolved(paragraph, &cx.style.custom_units_props)
+                {
+                    Some(Pixels(padding)) => padding * scale as f32,
+                    other => panic!("unexpected paragraph padding: {other:?}"),
+                };
+                if text == "Loose ordered" {
+                    assert_eq!(padding, 24.0 * scale as f32);
+                }
+                let text_top = cx.cache.get_bounds(paragraph).y + padding;
+                for control in controls {
+                    let marker_top = cx.cache.get_bounds(control).y;
+                    assert!(
+                        (marker_top - text_top).abs() < 1.0,
+                        "{document} at scale {scale}: marker {marker_top}, text {text_top}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn loose_list_marker_aligns_with_an_initial_image() {
+        use crate::backend::BackendContext;
+        use crate::resource::ImageRetentionPolicy;
+
+        let mut cx = Context::default();
+        cx.windows.insert(Entity::root(), Default::default());
+        cx.add_stylesheet(include_str!("../../resources/themes/default_layout.css")).unwrap();
+        cx.add_stylesheet(include_str!("../../resources/themes/markdown.css")).unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((32, 24)).unwrap();
+        crate::context::ResourceContext::new(&mut cx).load_image(
+            "image.png".into(),
+            surface.image_snapshot(),
+            ImageRetentionPolicy::Forever,
+        );
+        let markdown = Markdown::new(&mut cx, "- ![alt](image.png)\n\n- Next\n").entity();
+        let image = TreeIterator::subtree(&cx.tree, markdown)
+            .find(|entity| cx.style.name.get(*entity).is_some_and(|name| name == "alt"))
+            .expect("image");
+        let paragraph = cx.tree.get_parent(image).expect("paragraph");
+        let content = cx.tree.get_parent(paragraph).expect("item content");
+        let item = cx.tree.get_parent(content).expect("list item");
+        let wrapper = item.child_iter(&cx.tree).next().expect("marker wrapper");
+        let marker = wrapper.child_iter(&cx.tree).next().expect("marker");
+
+        let mut backend = BackendContext::new(cx);
+        backend.set_window_size(Entity::root(), 400.0, 300.0);
+        backend.process_style_updates();
+        backend.process_visual_updates();
+        let image_bounds = backend.0.cache.get_bounds(image);
+        let marker_bounds = backend.0.cache.get_bounds(marker);
+        assert!(image_bounds.w > 0.0 && image_bounds.h > 0.0);
+        assert!((image_bounds.y - marker_bounds.y).abs() < 1.0);
     }
 
     #[test]
