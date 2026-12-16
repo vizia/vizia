@@ -127,8 +127,8 @@ impl Select {
                         // Assistive technologies expand and collapse the trigger.
                         WindowEvent::ActionRequest(request) if meta.target == cx.first_child() => {
                             match request.action {
-                                Action::Expand => select.is_open.set_if_changed(true),
-                                Action::Collapse => select.is_open.set_if_changed(false),
+                                Action::Expand => cx.emit(PopupEvent::Open),
+                                Action::Collapse => cx.emit(PopupEvent::Close),
                                 _ => {}
                             }
                         }
