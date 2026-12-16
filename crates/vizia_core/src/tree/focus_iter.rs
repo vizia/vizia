@@ -28,8 +28,13 @@ pub(crate) fn is_navigatable(
     let hidden_parent = node
         .parent_iter(tree)
         .take_while(|entity| *entity != lock_focus_to)
-        .any(|entity| style.is_hidden(entity));
-    if style.is_hidden(node) || hidden_parent {
+        .any(|entity| {
+            style.is_hidden(entity) || style.hidden.get(entity).copied().unwrap_or(false)
+        });
+    if style.is_hidden(node)
+        || style.hidden.get(node).copied().unwrap_or(false)
+        || hidden_parent
+    {
         return false;
     }
 
@@ -60,7 +65,9 @@ pub(crate) fn focus_forward(
     FocusTreeIterator::new(
         tree,
         DoubleEndedTreeTour::new(Some(node), Some(Entity::root())),
-        |node| style.is_hidden(node),
+        |node| {
+            style.is_hidden(node) || style.hidden.get(node).copied().unwrap_or(false)
+        },
     )
     .skip(1)
     .find(|node| is_navigatable(tree, style, *node, lock_focus_to))
@@ -83,7 +90,9 @@ pub(crate) fn focus_backward(
             // Check if any ancestors are not displayed, up to `lock_focus_to` like `is_navigatable`.
             // TODO: Think of a better way to do thus.
             for ancestor in node.parent_iter(tree).take_while(|entity| *entity != lock_focus_to) {
-                if style.is_hidden(ancestor) {
+                if style.is_hidden(ancestor)
+                    || style.hidden.get(ancestor).copied().unwrap_or(false)
+                {
                     return true;
                 }
             }
