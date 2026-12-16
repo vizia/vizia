@@ -1422,7 +1422,7 @@ where
                 }
             }
 
-            WindowEvent::MouseScroll(x, y) => {
+            WindowEvent::MouseScroll(x, y) | WindowEvent::MouseScrollPixels(x, y) => {
                 cx.emit(TextEvent::Scroll(*x, *y));
             }
 

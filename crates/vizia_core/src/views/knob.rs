@@ -195,7 +195,7 @@ impl<T: Res<f32> + 'static> View for Knob<T> {
                 }
             }
 
-            WindowEvent::MouseScroll(_, y) => {
+            WindowEvent::MouseScroll(_, y) | WindowEvent::MouseScrollPixels(_, y) => {
                 if *y != 0.0 {
                     let delta_normal = -*y * self.wheel_scalar;
 

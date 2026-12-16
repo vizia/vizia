@@ -655,6 +655,27 @@ impl View for ScrollView {
                     meta.consume();
                 }
             }
+            WindowEvent::MouseScrollPixels(x, y) => {
+                cx.set_active(true);
+                let (x, y) = if cx.modifiers.shift() { (-*y, -*x) } else { (-*x, -*y) };
+
+                if x != 0.0 && self.inner_width.get() > self.container_width.get() {
+                    let negative_space = self.inner_width.get() - self.container_width.get();
+                    if negative_space != 0.0 {
+                        let logical_delta = x / negative_space;
+                        cx.emit(ScrollEvent::ScrollX(logical_delta));
+                    }
+                    meta.consume();
+                }
+                if y != 0.0 && self.inner_height.get() > self.container_height.get() {
+                    let negative_space = self.inner_height.get() - self.container_height.get();
+                    if negative_space != 0.0 {
+                        let logical_delta = y / negative_space;
+                        cx.emit(ScrollEvent::ScrollY(logical_delta));
+                    }
+                    meta.consume();
+                }
+            }
 
             WindowEvent::MouseOut => {
                 cx.set_active(false);
