@@ -521,6 +521,11 @@ impl PopoverModifiers for Handle<'_, Popover> {
                             }
                         }
                     }
+                    WindowEvent::KeyDown(Code::Escape, _) => {
+                        if !cx.focused().is_descendant_of(cx.tree, cx.current) {
+                            (focus_event)(cx);
+                        }
+                    }
                     _ => {}
                 });
             });
