@@ -1603,6 +1603,8 @@ pub(crate) fn style_system(cx: &mut Context) {
         cx.style.inline_inheritance_key = Some(structure_key);
     }
 
+    invalidate_focus_on_hidden(cx);
+
     if cx.style.restyle.is_empty() {
         for entity in redraw_entities {
             cx.needs_redraw(entity);
@@ -1794,8 +1796,6 @@ pub(crate) fn style_system(cx: &mut Context) {
     for entity in redraw_entities {
         cx.needs_redraw(entity);
     }
-
-    invalidate_focus_on_hidden(cx);
 }
 /// Re-validates `cx.focused` after style resolution.
 ///
