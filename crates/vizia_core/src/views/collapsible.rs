@@ -97,14 +97,12 @@ impl View for Collapsible {
     fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
         event.map(|collapsible_event, _| match collapsible_event {
             CollapsibleEvent::ToggleOpen => {
-                if self.is_open.get() {
-                    if let Some(header) = cx.tree.get_first_child(cx.current()) {
-                        if let Some(content) = cx.tree.get_next_sibling(header)
-                            && cx.focused().is_descendant_of(cx.tree, content)
-                        {
-                            cx.with_current(header, |cx| cx.focus());
-                        }
-                    }
+                if self.is_open.get()
+                    && let Some(header) = cx.tree.get_first_child(cx.current())
+                    && let Some(content) = cx.tree.get_next_sibling(header)
+                    && cx.focused().is_descendant_of(cx.tree, content)
+                {
+                    cx.with_current(header, |cx| cx.focus());
                 }
                 self.is_open.set(!self.is_open.get());
 
