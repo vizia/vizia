@@ -924,11 +924,7 @@ impl ApplicationHandler<UserEvent> for Application {
                         WindowEvent::MouseScroll(x, y)
                     }
                     winit::event::MouseScrollDelta::PixelDelta(pos) => {
-                        let scale_factor = self.cx.scale_factor();
-                        WindowEvent::MouseScrollPixels(
-                            pos.x as f32 / scale_factor,
-                            pos.y as f32 / scale_factor,
-                        )
+                        WindowEvent::MouseScrollPixels(pos.x as f32, pos.y as f32)
                     }
                 };
 
