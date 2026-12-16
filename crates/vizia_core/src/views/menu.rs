@@ -572,6 +572,9 @@ impl View for Submenu {
                     self.is_open.set(true);
                     cx.emit(MenuEvent::MenuIsOpen);
                     meta.consume();
+                } else {
+                    cx.emit(MenuEvent::FocusNext);
+                    meta.consume();
                 }
             }
 
