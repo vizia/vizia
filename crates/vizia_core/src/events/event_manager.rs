@@ -525,7 +525,7 @@ fn internal_state_updates(cx: &mut Context, window_event: &WindowEvent, meta: &m
             // already queued to drag_hovered and will fire on the next event cycle.
             mutate_direct_or_up(meta, cx.captured, cx.hovered, true);
         }
-        WindowEvent::MouseScroll(_, _) => {
+        WindowEvent::MouseScroll(_, _) | WindowEvent::MouseScrollPixels(_, _) => {
             meta.target = cx.hovered;
         }
         WindowEvent::KeyDown(code, _) => {
