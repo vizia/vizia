@@ -1831,16 +1831,12 @@ fn invalidate_focus_on_hidden(cx: &mut Context) {
 
     let is_hidden = |entity: Entity| {
         entity.parent_iter(&cx.tree).any(|entity| {
-            cx.style.is_hidden(entity)
-                || cx.style.hidden.get(entity).copied().unwrap_or(false)
+            cx.style.is_hidden(entity) || cx.style.hidden.get(entity).copied().unwrap_or(false)
         })
     };
     let disabled = cx.style.disabled.get(focused).cloned().unwrap_or_default();
 
-    if !is_hidden(focused)
-        && !cx.style.hidden.get(focused).copied().unwrap_or(false)
-        && !disabled
-    {
+    if !is_hidden(focused) && !cx.style.hidden.get(focused).copied().unwrap_or(false) && !disabled {
         return;
     }
 
