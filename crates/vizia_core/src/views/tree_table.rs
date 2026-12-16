@@ -853,6 +853,22 @@ where
                             "Focus Previous",
                         ),
                     );
+
+                    cx.emit_to(
+                        cx.current(),
+                        KeymapEvent::RemoveAction(
+                            KeyChord::new(Modifiers::empty(), Code::Home),
+                            "Focus First",
+                        ),
+                    );
+
+                    cx.emit_to(
+                        cx.current(),
+                        KeymapEvent::RemoveAction(
+                            KeyChord::new(Modifiers::empty(), Code::End),
+                            "Focus Last",
+                        ),
+                    );
                 });
             });
         })
