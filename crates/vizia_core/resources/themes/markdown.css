@@ -3,6 +3,9 @@
 } */
 
 markdown {
+    --markdown-paragraph-padding-top: 16px;
+    --markdown-code-padding: 12px;
+    --markdown-table-cell-padding-top: 8px;
     font-family:
         -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "Noto Sans",
         Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
@@ -49,10 +52,21 @@ markdown .h6 {
 }
 
 markdown .p {
-    padding-top: 16px;
+    padding-top: var(--markdown-paragraph-padding-top);
     padding-bottom: 16px;
     text-wrap: true;
     width: 1s;
+}
+
+markdown .blockquote {
+    border-left-width: 4px;
+    border-left-color: #d0d7de;
+    padding-left: 12px;
+}
+
+markdown .thematic-break {
+    padding-top: 12px;
+    padding-bottom: 12px;
 }
 
 markdown .emph {
@@ -70,7 +84,7 @@ markdown .strikethrough {
 markdown .code {
     font-family: monospace;
     background-color: #afb8c133;
-    padding: 12px;
+    padding: var(--markdown-code-padding);
     width: 1s;
     min-width: auto;
 }
@@ -88,6 +102,28 @@ markdown .li .h5,
 markdown .li .h6 {
     space: 0px;
     padding: 0px;
+}
+
+markdown .p.tight {
+    padding-top: 0px;
+    padding-bottom: 0px;
+}
+
+markdown .li.paragraph-first > .list-marker {
+    padding-top: var(--markdown-paragraph-padding-top);
+}
+
+markdown .li.code-first > .list-marker {
+    padding-top: var(--markdown-code-padding);
+}
+
+markdown .li.table-first > .list-marker {
+    padding-top: var(--markdown-table-cell-padding-top);
+}
+
+markdown .task-li {
+    gap: 8px;
+    padding-bottom: 8px;
 }
 
 .testy {
@@ -109,7 +145,7 @@ markdown .table {
 markdown .table-cell {
     height: 1s;
     min-height: auto;
-    padding-top: 8px;
+    padding-top: var(--markdown-table-cell-padding-top);
     padding-bottom: 8px;
     alignment: top-left;
 }

@@ -13,7 +13,7 @@ default = []
 clipboard = ["copypasta"]
 x11 = ["copypasta?/x11"]
 wayland = ["copypasta?/wayland"]
-markdown = ["comrak", "dep:open"]
+markdown = ["comrak", "dep:open", "dep:syntect"]
 rayon = ["dep:rayon", "dep:dashmap", "hashbrown/rayon"]
 serde = ["vizia_reactive/serde"]
 tokio = ["dep:tokio"]
@@ -45,6 +45,7 @@ log.workspace = true
 indexmap.workspace = true
 comrak = { workspace = true, optional = true }
 open = { workspace = true, optional = true }
+syntect = { workspace = true, optional = true }
 fxhash.workspace = true
 rayon = { workspace = true, optional = true }
 dashmap = { workspace = true, optional = true }
