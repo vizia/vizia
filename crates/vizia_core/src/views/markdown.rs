@@ -323,11 +323,11 @@ fn highlight_code(language: &str, code: &str, theme: &Theme) -> Vec<(String, Col
             Ok(ranges) => {
                 for (style, text) in ranges {
                     let color = syntax_color(style.foreground);
-                    if let Some((previous_text, previous_color)) = spans.last_mut() {
-                        if *previous_color == color {
-                            previous_text.push_str(text);
-                            continue;
-                        }
+                    if let Some((previous_text, previous_color)) = spans.last_mut()
+                        && *previous_color == color
+                    {
+                        previous_text.push_str(text);
+                        continue;
                     }
                     spans.push((text.to_owned(), color));
                 }
