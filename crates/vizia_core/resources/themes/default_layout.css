@@ -1058,7 +1058,7 @@ collapsible .content {
     gap: 8px;
 }
 
-collapsible.open .content {
+collapsible.open > .content {
     display: flex;
     width: 1s;
     height: auto;
