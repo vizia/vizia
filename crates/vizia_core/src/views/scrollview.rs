@@ -634,12 +634,13 @@ impl View for ScrollView {
                 cx.set_active(true);
                 let (x, y) = if cx.modifiers.shift() { (-*y, -*x) } else { (-*x, -*y) };
                 let scroll_speed = cx.environment().scroll_speed.get();
+                let physical_scroll_speed = scroll_speed * cx.scale_factor();
 
                 // What percentage of the negative space does this cross?
                 if x != 0.0 && self.inner_width.get() > self.container_width.get() {
                     let negative_space = self.inner_width.get() - self.container_width.get();
                     if negative_space != 0.0 {
-                        let logical_delta = x * scroll_speed / negative_space;
+                        let logical_delta = x * physical_scroll_speed / negative_space;
                         cx.emit(ScrollEvent::ScrollX(logical_delta));
                     }
                     // Prevent event propagating to ancestor scrollviews.
@@ -648,7 +649,7 @@ impl View for ScrollView {
                 if y != 0.0 && self.inner_height.get() > self.container_height.get() {
                     let negative_space = self.inner_height.get() - self.container_height.get();
                     if negative_space != 0.0 {
-                        let logical_delta = y * scroll_speed / negative_space;
+                        let logical_delta = y * physical_scroll_speed / negative_space;
                         cx.emit(ScrollEvent::ScrollY(logical_delta));
                     }
                     // Prevent event propagating to ancestor scrollviews.
