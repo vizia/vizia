@@ -1,6 +1,7 @@
 use crate::context::TreeProps;
 use crate::prelude::*;
 use bitflags::bitflags;
+use std::sync::Arc;
 
 use crate::vg;
 
@@ -55,6 +56,7 @@ pub struct Popover {
     show_arrow: Signal<bool>,
     arrow_size: Signal<Length>,
     should_reposition: Signal<bool>,
+    on_blur: Option<Arc<dyn Fn(&mut EventContext)>>,
 }
 
 impl Popover {
@@ -65,7 +67,7 @@ impl Popover {
         let arrow_size = Signal::new(Length::Value(LengthValue::Px(8.0)));
         let should_reposition = Signal::new(true);
 
-        Self { placement, show_arrow, arrow_size, should_reposition }
+        Self { placement, show_arrow, arrow_size, should_reposition, on_blur: None }
             .build(cx, |cx| {
                 (content)(cx);
                 Binding::new(cx, show_arrow, move |cx| {
@@ -94,7 +96,15 @@ impl View for Popover {
     }
 
     fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
-        event.map(|window_event, _| match window_event {
+        event.map(|window_event, meta| match window_event {
+            WindowEvent::KeyDown(Code::Escape, _) => {
+                if cx.focused().is_descendant_of(cx.tree, cx.current)
+                    && let Some(on_blur) = &self.on_blur
+                {
+                    (on_blur)(cx);
+                    meta.consume();
+                }
+            }
             // Reposition popup if there isn't enough room for it.
             WindowEvent::GeometryChanged(_) => {
                 let parent_bounds = cx.parent_transformed_bounds();
@@ -494,7 +504,13 @@ impl PopoverModifiers for Handle<'_, Popover> {
     where
         F: 'static + Fn(&mut EventContext),
     {
-        let focus_event = Box::new(f);
+        let focus_event = Arc::new(f);
+        self.cx.with_current(self.entity, |cx| {
+            cx.modify(|popover: &mut Popover| {
+                popover.on_blur = Some(focus_event.clone());
+            });
+        });
+        let focus_event = focus_event.clone();
         self.cx.with_current(self.entity, |cx| {
             cx.add_listener(move |_: &mut Popover, cx, event| {
                 event.map(|window_event, meta| match window_event {
@@ -507,18 +523,6 @@ impl PopoverModifiers for Handle<'_, Popover> {
                             }
                         }
                     }
-
-                    WindowEvent::KeyDown(code, _) => {
-                        if *code == Code::Escape {
-                            (focus_event)(cx);
-
-                            // Escape which closes the popup from within it is not also for its ancestors.
-                            if cx.focused().is_descendant_of(cx.tree, cx.current) {
-                                meta.consume();
-                            }
-                        }
-                    }
-
                     _ => {}
                 });
             });
