@@ -43,6 +43,7 @@ jiff.workspace = true
 hashbrown.workspace = true
 log.workspace = true
 indexmap.workspace = true
+parley.workspace = true
 comrak = { workspace = true, optional = true }
 open = { workspace = true, optional = true }
 syntect = { workspace = true, optional = true }

@@ -1,17 +1,59 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
 use crate::prelude::*;
 
 use crate::text::{
-    Direction, EditableText, Movement, PreeditBackup, Selection, VerticalMovement, apply_movement,
-    enforce_text_bounds, ensure_visible, offset_for_delete_backwards, resolved_text_direction,
+    apply_editor_style, enforce_text_bounds, ensure_visible, pre_shaped_from_editor_layout,
+    resolve_parley_alignment, resolved_text_direction, shaped_text::ShapedText,
 };
 use accesskit::{ActionData, ActionRequest, TextDirection, TextPosition, TextSelection};
-use skia_safe::textlayout::{RectHeightStyle, RectWidthStyle};
+use parley::Affinity as ParleyAffinity;
+use parley::BreakReason;
+use parley::editing::Cursor as ParleyCursor;
+use parley::editing::Generation;
+use parley::editing::PlainEditor;
+use parley::editing::Selection as ParleySelection;
 use skia_safe::{ClipOp, Paint, PaintStyle, Point, Rect};
+
 use unicode_segmentation::UnicodeSegmentation;
+
+/// Describes a cursor/selection movement, driving [`parley::editing::PlainEditorDriver`] directly.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TextMovement {
+    /// Move/extend one grapheme to the left (visually).
+    Left,
+    /// Move/extend one grapheme to the right (visually).
+    Right,
+    /// Move/extend to the start of the previous word.
+    WordLeft,
+    /// Move/extend to the start of the next word.
+    WordRight,
+    /// Move/extend up one visual line.
+    Up,
+    /// Move/extend down one visual line.
+    Down,
+    /// Move/extend to the start of the current visual line.
+    LineStart,
+    /// Move/extend to the end of the current visual line.
+    LineEnd,
+}
+
+/// Describes the direction and granularity of a deletion.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DeleteMovement {
+    /// Delete one grapheme before the cursor.
+    BackwardGrapheme,
+    /// Delete one word before the cursor.
+    BackwardWord,
+    /// Delete from the cursor to the start of the current visual line.
+    BackwardToLineStart,
+    /// Delete one grapheme after the cursor.
+    ForwardGrapheme,
+    /// Delete one word after the cursor.
+    ForwardWord,
+}
 
 /// Events for modifying a textbox.
 pub enum TextEvent {
@@ -23,10 +65,10 @@ pub enum TextEvent {
     ClearPreedit,
     /// Reset the text of the textbox to the bound data.
     Clear,
-    /// Delete a section of text, determined by the `Movement`.
-    DeleteText(Movement),
+    /// Delete a section of text, determined by the [`DeleteMovement`].
+    DeleteText(DeleteMovement),
     /// Move the cursor and selection.
-    MoveCursor(Movement, bool),
+    MoveCursor(TextMovement, bool),
     /// Select all text.
     SelectAll,
     /// Select the word at the current cursor position.
@@ -63,6 +105,9 @@ pub enum TextEvent {
     ToggleCaret,
 }
 
+pub(crate) struct TextboxStyleChanged;
+pub(crate) struct TextboxContentWidthChanged;
+
 /// The `Textbox` view provides an input control for editing a value as a string.
 ///
 /// The textbox takes a lens to some value, which must be a type which can convert to and from a `String`,
@@ -88,12 +133,20 @@ pub struct Textbox<R, T> {
     can_paste: Signal<bool>,
     mask_visible: bool,
     real_text: String,
+    preedit_selection: Option<(usize, usize)>,
     caret_timer: Timer,
-    selection: Selection,
-    preedit_backup: Option<PreeditBackup>,
-    text_overflow: Option<TextOverflow>,
     edited_since_focus: bool,
     edited_once: bool,
+    /// Generation of the entity's `PlainEditor` layout last reflected in
+    /// `cx.text_context.text_shaped`. Used to avoid rebuilding the shaped-glyph
+    /// cache when nothing has actually changed.
+    last_generation: Cell<Option<Generation>>,
+    /// Last width (in physical pixels) applied to the `PlainEditor` via `set_width`.
+    last_width: Cell<Option<f32>>,
+    /// Last scale factor applied to the `PlainEditor` via `set_scale`.
+    last_scale: Cell<f32>,
+    /// Last alignment applied to the `PlainEditor` via `set_alignment`.
+    last_align: Cell<Option<parley::Alignment>>,
 }
 
 // Determines whether the enter key submits the text or inserts a new line.
@@ -203,14 +256,28 @@ where
             can_paste,
             mask_visible: false,
             real_text: initial_text.clone(),
+            preedit_selection: None,
             caret_timer,
-            selection: Selection::new(0, 0),
-            preedit_backup: None,
-            text_overflow: None,
             edited_since_focus: false,
             edited_once: false,
+            last_generation: Cell::new(None),
+            last_width: Cell::new(None),
+            last_scale: Cell::new(1.0),
+            last_align: Cell::new(None),
         }
         .build(cx, move |cx| {
+            let entity = cx.current();
+            let font_size = cx
+                .style
+                .font_size
+                .get_resolved(entity, &cx.style.custom_font_size_props)
+                .and_then(|size| size.0.to_px())
+                .unwrap_or(16.0);
+            let mut editor = PlainEditor::new(font_size);
+            apply_editor_style(entity, &cx.style, &cx.tree, &mut editor);
+            cx.text_context.plain_editors.insert(entity, editor);
+            cx.style.set_editor_text_direction(&cx.tree, entity, "");
+
             cx.add_listener(move |textbox: &mut Self, cx, event| {
                 let flag: bool = textbox.edit;
                 event.map(|window_event, meta| match window_event {
@@ -239,13 +306,20 @@ where
             handle.bind(placeholder, move |handle| {
                 let text = value_text.get();
                 let txt = text.to_string_local(&handle);
+                let entity = handle.entity();
                 let mut display_text = String::new();
-                let handle = handle.modify(|textbox| {
+                let mut display_overflow = false;
+                let mut width = None;
+                let mut handle = handle.modify(|textbox| {
                     textbox.real_text = txt.clone();
                     textbox.show_placeholder.set_if_changed(txt.is_empty());
                     display_text = textbox.display_text_from_real();
+                    display_overflow = !textbox.edit;
+                    width = textbox.last_width.get();
                 });
-                handle.text(display_text);
+                let cx = handle.context();
+                let align = push_editor_text_and_rebuild(entity, cx, &display_text, display_overflow, width);
+                handle.modify(|textbox| textbox.last_align.set(Some(align)));
             });
         })
     }
@@ -255,16 +329,20 @@ where
             return self.placeholder.get().clone();
         }
 
+        self.mask_str(&self.real_text)
+    }
+
+    fn mask_str(&self, s: &str) -> String {
         if self.mask_visible {
-            return self.real_text.clone();
+            return s.to_string();
         }
 
         let Some(mask) = self.mask_char.get() else {
-            return self.real_text.clone();
+            return s.to_string();
         };
 
-        let mut masked = String::with_capacity(self.real_text.len());
-        for grapheme in self.real_text.graphemes(true) {
+        let mut masked = String::with_capacity(s.len());
+        for grapheme in s.graphemes(true) {
             if grapheme == "\n" {
                 masked.push('\n');
             } else {
@@ -275,84 +353,221 @@ where
         masked
     }
 
-    fn sync_display_text(&self, cx: &mut EventContext) {
-        cx.style.set_text(cx.tree, cx.current, self.display_text_from_real());
-        cx.style.needs_text_update(cx.current);
-    }
+    /// Rebuilds the entity's shaped-glyph cache (`cx.text_context.text_shaped`) from its
+    /// `PlainEditor`, but only if the editor's layout generation has changed since the last
+    /// rebuild. Marks relayout/redraw/accessibility dirty when a rebuild actually occurs.
+    fn rebuild_shaped_cache(&self, cx: &mut EventContext) {
+        let entity = cx.current;
+        let width = self.last_width.get().unwrap_or(f32::MAX);
 
-    fn grapheme_index_to_byte(text: &str, idx: usize) -> usize {
-        if idx == 0 {
-            return 0;
+        let Some(editor) = cx.text_context.plain_editors.get(entity) else { return };
+        cx.style.set_editor_text_direction(cx.tree, entity, editor.raw_text());
+
+        // Text edits don't necessarily go through `sync_editor_layout`, so a paste that flips
+        // the auto-detected direction/alignment must
+        // resync the editor's own alignment here too. Otherwise parley's cursor geometry keeps
+        // using the stale alignment while the visual glyphs/padding are already RTL-flipped.
+        let align = resolve_parley_alignment(cx.style, entity);
+        if self.last_align.get() != Some(align) {
+            if let Some(driver) = cx.text_context.editor_driver(entity) {
+                driver.editor.set_alignment(align);
+            }
+            self.last_align.set(Some(align));
         }
 
-        for (i, (byte, _)) in text.grapheme_indices(true).enumerate() {
-            if i == idx {
-                return byte;
+        let Some(mut driver) = cx.text_context.editor_driver(entity) else { return };
+        // `PlainEditor::generation()` only reflects a pending style/text/width change once the
+        // layout has actually been (re)computed (parley marks `layout_dirty` eagerly but bumps
+        // `generation` lazily inside `update_layout`). Force that resolution via `driver.layout()`
+        // *before* comparing generations, otherwise a style-only change (no text edit) would be
+        // compared against a stale, not-yet-bumped generation and incorrectly skipped.
+        let layout = driver.layout().clone();
+        let generation = driver.editor.generation();
+        if Some(generation) == self.last_generation.get() {
+            return;
+        }
+        let text = driver.editor.raw_text().to_string();
+        drop(driver);
+
+        let pre_shaped = pre_shaped_from_editor_layout(
+            entity,
+            cx.style,
+            cx.tree,
+            &text,
+            &layout,
+            &mut cx.text_context,
+            !self.edit,
+        );
+        let mut shaped = ShapedText::new(pre_shaped);
+        shaped.layout(width);
+        cx.text_context.text_shaped.insert(entity, shaped);
+        self.last_generation.set(Some(generation));
+
+        cx.style.needs_relayout(entity);
+        cx.needs_redraw();
+        cx.style.needs_access_update(entity);
+    }
+
+    /// Resyncs the `PlainEditor`'s width/scale/alignment with the current layout, then
+    /// rebuilds the shaped-glyph cache if anything actually changed.
+    fn sync_editor_layout(&self, cx: &mut EventContext, refresh_style: bool) {
+        let entity = cx.current;
+
+        // Refresh the editor's font/text styling from the entity's resolved CSS style. This is
+        // needed (not just on `StartEdit`) because at construction time the entity's inherited
+        // style (font-family/weight/etc.) has not been resolved yet by the restyle system, so the
+        // very first `apply_editor_style` call (in the `.build()` closure) can read stale/default
+        // values. `GeometryChanged` always fires after a layout pass, which always runs after that
+        // frame's restyle pass, so by this point the style is guaranteed to be correctly resolved.
+        if refresh_style {
+            if let Some(editor) = cx.text_context.plain_editors.get_mut(entity) {
+                apply_editor_style(entity, cx.style, cx.tree, editor);
             }
         }
 
-        text.len()
-    }
+        let bounds = cx.bounds();
+        let scale_factor = cx.scale_factor();
 
-    fn byte_to_grapheme_index(text: &str, byte_offset: usize) -> usize {
-        let mut idx = 0;
-        for (byte, _) in text.grapheme_indices(true) {
-            if byte >= byte_offset {
-                break;
-            }
-            idx += 1;
+        let padding_left = cx
+            .style
+            .padding_left
+            .get_resolved(entity, &cx.style.custom_units_props)
+            .unwrap_or_default();
+        let padding_right = cx
+            .style
+            .padding_right
+            .get_resolved(entity, &cx.style.custom_units_props)
+            .unwrap_or_default();
+
+        let logical_width = cx.physical_to_logical(bounds.w);
+        let mut padding_left_px = padding_left.to_px(logical_width, 0.0) * scale_factor;
+        let mut padding_right_px = padding_right.to_px(logical_width, 0.0) * scale_factor;
+        if resolved_text_direction(cx.style, entity) == crate::style::Direction::RightToLeft {
+            std::mem::swap(&mut padding_left_px, &mut padding_right_px);
         }
-        idx
+        let avail_w = (bounds.w - padding_left_px - padding_right_px).max(0.0);
+        let align = resolve_parley_alignment(cx.style, entity);
+
+        let width_changed =
+            self.last_width.get().map(|w| (w - avail_w).abs() > 0.5).unwrap_or(true);
+        let scale_changed = (self.last_scale.get() - scale_factor).abs() > f32::EPSILON;
+        let align_changed = self.last_align.get() != Some(align);
+
+        if width_changed || scale_changed || align_changed {
+            if let Some(driver) = cx.text_context.editor_driver(entity) {
+                if width_changed {
+                    driver.editor.set_width(Some(avail_w));
+                }
+                if scale_changed {
+                    driver.editor.set_scale(scale_factor);
+                }
+                if align_changed {
+                    driver.editor.set_alignment(align);
+                }
+            }
+            self.last_width.set(Some(avail_w));
+            self.last_scale.set(scale_factor);
+            self.last_align.set(Some(align));
+        }
+
+        self.rebuild_shaped_cache(cx);
     }
 
-    fn selection_display_to_real(
+    /// Pushes the current display text into the entity's `PlainEditor` (remapping the
+    /// selection across the change in grapheme space) if it differs from the editor's
+    /// current text, then rebuilds the shaped-glyph cache.
+    fn resync_display_text(&self, cx: &mut EventContext) {
+        let entity = cx.current;
+        let old_display = cx
+            .text_context
+            .plain_editors
+            .get(entity)
+            .map(|e| e.text().to_string())
+            .unwrap_or_default();
+        let new_display = self.display_text_from_real();
+        if old_display == new_display {
+            return;
+        }
+
+        if let Some(mut driver) = cx.text_context.editor_driver(entity) {
+            let sel = driver.editor.raw_selection();
+            let anchor_g = byte_to_grapheme_index(&old_display, sel.anchor().index());
+            let focus_g = byte_to_grapheme_index(&old_display, sel.focus().index());
+            driver.editor.set_text(&new_display);
+            let anchor_b = grapheme_index_to_byte(&new_display, anchor_g);
+            let focus_b = grapheme_index_to_byte(&new_display, focus_g);
+            driver.select_byte_range(anchor_b, focus_b);
+        }
+
+        cx.style.needs_access_update(entity);
+        self.rebuild_shaped_cache(cx);
+
+    }
+
+    /// Converts a byte range expressed in display-text coordinates into the equivalent
+    /// byte range in `real_text` coordinates (grapheme-index remapping).
+    fn range_display_to_real(
         display_text: &str,
         real_text: &str,
-        selection: Selection,
-    ) -> Selection {
-        let anchor_g = Self::byte_to_grapheme_index(display_text, selection.anchor);
-        let active_g = Self::byte_to_grapheme_index(display_text, selection.active);
-        let anchor = Self::grapheme_index_to_byte(real_text, anchor_g);
-        let active = Self::grapheme_index_to_byte(real_text, active_g);
-        Selection::new(anchor, active).with_h_pos(selection.h_pos)
-    }
-
-    fn remap_selection_for_display_change(&mut self, old_display: &str, new_display: &str) {
-        let anchor_g = Self::byte_to_grapheme_index(old_display, self.selection.anchor);
-        let active_g = Self::byte_to_grapheme_index(old_display, self.selection.active);
-        self.selection.anchor = Self::grapheme_index_to_byte(new_display, anchor_g);
-        self.selection.active = Self::grapheme_index_to_byte(new_display, active_g);
+        range: Range<usize>,
+    ) -> Range<usize> {
+        let start_g = byte_to_grapheme_index(display_text, range.start);
+        let end_g = byte_to_grapheme_index(display_text, range.end);
+        let start = grapheme_index_to_byte(real_text, start_g);
+        let end = grapheme_index_to_byte(real_text, end_g);
+        start..end
     }
 
     fn insert_text(&mut self, cx: &mut EventContext, txt: &str) {
-        if let Some(text) = cx.style.text.get_mut(cx.current) {
-            let old_display = text.clone();
-            if self.show_placeholder.get() && !txt.is_empty() {
-                text.clear();
-                self.show_placeholder.set(false);
+        let entity = cx.current;
+
+        if self.show_placeholder.get() && !txt.is_empty() {
+            self.show_placeholder.set(false);
+            if let Some(editor) = cx.text_context.plain_editors.get_mut(entity) {
+                editor.set_text("");
             }
-
-            let real_selection =
-                Self::selection_display_to_real(&old_display, &self.real_text, self.selection);
-
-            let clamped = self.clamp_insert_text(txt, real_selection.range());
-
-            text.edit(self.selection.range(), &clamped);
-            self.real_text.edit(real_selection.range(), &clamped);
-
-            // Track the caret in grapheme space so we can remap it safely after
-            // display text is regenerated (for example when masking is enabled).
-            let new_caret_grapheme =
-                Self::byte_to_grapheme_index(text, self.selection.min() + clamped.len());
-
-            self.show_placeholder.set(self.real_text.is_empty());
-            self.sync_display_text(cx);
-            if let Some(new_display) = cx.style.text.get(cx.current) {
-                let new_caret = Self::grapheme_index_to_byte(new_display, new_caret_grapheme);
-                self.selection = Selection::caret(new_caret);
+            if let Some(mut driver) = cx.text_context.editor_driver(entity) {
+                driver.select_byte_range(0, 0);
             }
-            cx.style.needs_access_update(cx.current);
         }
+
+        let old_display = cx
+            .text_context
+            .plain_editors
+            .get(entity)
+            .map(|e| e.text().to_string())
+            .unwrap_or_default();
+        let sel_range = cx
+            .text_context
+            .plain_editors
+            .get(entity)
+            .map(|e| e.raw_selection().text_range())
+            .unwrap_or(0..0);
+
+        let real_range = Self::range_display_to_real(&old_display, &self.real_text, sel_range);
+        let clamped = self.clamp_insert_text(txt, real_range.clone());
+
+        let real_caret = real_range.start + clamped.len();
+        self.real_text.replace_range(real_range, &clamped);
+        self.show_placeholder.set(self.real_text.is_empty());
+
+        if !self.mask_visible && self.mask_char.get().is_some() {
+            let display = self.mask_str(&self.real_text);
+            let caret_grapheme = byte_to_grapheme_index(&self.real_text, real_caret);
+            let caret = grapheme_index_to_byte(&display, caret_grapheme);
+            if let Some(mut driver) = cx.text_context.editor_driver(entity) {
+                driver.editor.set_text(&display);
+                driver.select_byte_range(caret, caret);
+            }
+        } else if let Some(mut driver) = cx.text_context.editor_driver(entity) {
+            driver.insert_or_replace_selection(&clamped);
+        }
+
+        if self.show_placeholder.get() {
+            self.resync_display_text(cx);
+        }
+        cx.style.needs_access_update(entity);
+        self.rebuild_shaped_cache(cx);
     }
 
     fn update_preedit(
@@ -364,245 +579,214 @@ where
         if preedit_txt.is_empty() || cursor.is_none() {
             return;
         }
+        let entity = cx.current;
 
-        if let Some(text) = cx.style.text.get_mut(cx.current) {
-            let old_display = text.clone();
-            if self.show_placeholder.get() {
-                text.clear();
-                self.show_placeholder.set(false);
+        if self.show_placeholder.get() {
+            self.show_placeholder.set(false);
+            if let Some(editor) = cx.text_context.plain_editors.get_mut(entity) {
+                editor.set_text("");
             }
-
-            if !self.selection.is_caret() {
-                let start = self.selection.min();
-                let end = self.selection.max();
-                let real_selection =
-                    Self::selection_display_to_real(&old_display, &self.real_text, self.selection);
-
-                if end > start && end <= text.len() {
-                    text.replace_range(start..end, "");
-                }
-                if real_selection.max() <= self.real_text.len() {
-                    self.real_text.replace_range(real_selection.range(), "");
-                }
-                self.selection = Selection::caret(start);
-            }
-
-            let (original_selection, prev_preedit_text) = {
-                let preedit_backup = self
-                    .preedit_backup
-                    .get_or_insert_with(|| PreeditBackup::new(String::new(), self.selection));
-                (preedit_backup.original_selection, preedit_backup.prev_preedit.clone())
-            };
-
-            let new_caret_grapheme;
-
-            if prev_preedit_text == preedit_txt {
-                // Move the cursor only
-                let caret = original_selection.min() + cursor.unwrap().0;
-                new_caret_grapheme = Self::byte_to_grapheme_index(text, caret);
-            } else {
-                // Bytes index
-                let start = original_selection.min();
-                let end = start + prev_preedit_text.chars().map(|c| c.len_utf8()).sum::<usize>();
-
-                // Delete old preedit text
-                if end > start && end <= text.len() {
-                    text.replace_range(start..end, "");
-                }
-
-                let original_real_selection = Self::selection_display_to_real(
-                    &old_display,
-                    &self.real_text,
-                    original_selection,
-                );
-                let real_start = original_real_selection.min();
-                let real_end =
-                    real_start + prev_preedit_text.chars().map(|c| c.len_utf8()).sum::<usize>();
-                let clamped_preedit = self.clamp_insert_text(preedit_txt, real_start..real_end);
-                if real_end > real_start && real_end <= self.real_text.len() {
-                    self.real_text.replace_range(real_start..real_end, "");
-                }
-                self.real_text.insert_str(real_start, &clamped_preedit);
-
-                text.insert_str(start, &clamped_preedit);
-
-                if let Some((cursor_index, _)) = cursor {
-                    let new_caret =
-                        original_selection.min() + cursor_index.min(clamped_preedit.len());
-                    new_caret_grapheme = Self::byte_to_grapheme_index(text, new_caret);
-                } else {
-                    // If there is no valid cursor, the default behavior is to move to the end of the text.
-                    let new_caret = original_selection.min() + clamped_preedit.chars().count();
-                    new_caret_grapheme = Self::byte_to_grapheme_index(text, new_caret);
-                }
-
-                self.preedit_backup.as_mut().unwrap().set_prev_preedit(clamped_preedit);
-            }
-
-            self.show_placeholder.set(self.real_text.is_empty());
-            self.sync_display_text(cx);
-            if let Some(new_display) = cx.style.text.get(cx.current) {
-                let new_caret = Self::grapheme_index_to_byte(new_display, new_caret_grapheme);
-                self.selection = Selection::caret(new_caret);
+            if let Some(mut driver) = cx.text_context.editor_driver(entity) {
+                driver.select_byte_range(0, 0);
             }
         }
+
+        let display = self.mask_str(preedit_txt);
+        let cursor = if !self.mask_visible && self.mask_char.get().is_some() {
+            cursor.map(|(start, end)| {
+                let map = |offset| {
+                    let grapheme = byte_to_grapheme_index(preedit_txt, offset);
+                    grapheme_index_to_byte(&display, grapheme)
+                };
+                (map(start), map(end))
+            })
+        } else {
+            cursor
+        };
+        if let Some(mut driver) = cx.text_context.editor_driver(entity) {
+            if !driver.editor.is_composing() {
+                let selection = driver.editor.raw_selection();
+                let text = driver.editor.raw_text();
+                self.preedit_selection = Some((
+                    byte_to_grapheme_index(text, selection.anchor().index()),
+                    byte_to_grapheme_index(text, selection.focus().index()),
+                ));
+            }
+            driver.set_compose(&display, cursor);
+        }
+
+        cx.style.needs_access_update(entity);
+        self.rebuild_shaped_cache(cx);
     }
 
     fn clear_preedit(&mut self, cx: &mut EventContext) {
-        if let Some(text) = cx.style.text.get_mut(cx.current)
-            && let Some(preedit_backup) = self.preedit_backup.as_ref()
-        {
-            let old_display = text.clone();
-            let original_selection = preedit_backup.original_selection;
-            let prev_preedit_text = preedit_backup.prev_preedit.clone();
-
-            let start = original_selection.min();
-            let end = start + prev_preedit_text.chars().map(|c| c.len_utf8()).sum::<usize>();
-
-            text.replace_range(start..end, "");
-
-            let original_real_selection =
-                Self::selection_display_to_real(&old_display, &self.real_text, original_selection);
-            let real_start = original_real_selection.min();
-            let real_end =
-                real_start + prev_preedit_text.chars().map(|c| c.len_utf8()).sum::<usize>();
-            if real_end <= self.real_text.len() {
-                self.real_text.replace_range(real_start..real_end, "");
+        let entity = cx.current;
+        let display = self.display_text_from_real();
+        if let Some(mut driver) = cx.text_context.editor_driver(entity) {
+            if driver.editor.is_composing() {
+                driver.clear_compose();
+                if let Some((anchor, focus)) = self.preedit_selection.take() {
+                    driver.editor.set_text(&display);
+                    driver.select_byte_range(
+                        grapheme_index_to_byte(&display, anchor),
+                        grapheme_index_to_byte(&display, focus),
+                    );
+                }
+            } else {
+                self.preedit_selection = None;
             }
-
-            self.selection = original_selection;
-
-            self.preedit_backup = None;
-            self.show_placeholder.set(self.real_text.is_empty());
-            self.sync_display_text(cx);
         }
+        self.show_placeholder.set(self.real_text.is_empty());
+        if self.show_placeholder.get() {
+            self.resync_display_text(cx);
+        }
+        cx.style.needs_access_update(entity);
+        self.rebuild_shaped_cache(cx);
     }
 
-    fn delete_text(&mut self, cx: &mut EventContext, movement: Movement) {
+    fn delete_text(&mut self, cx: &mut EventContext, movement: DeleteMovement) {
         if self.show_placeholder.get() {
             return;
         }
 
-        if self.preedit_backup.is_some() {
+        let entity = cx.current;
+        if cx.text_context.plain_editors.get(entity).map(|e| e.is_composing()).unwrap_or(false) {
             return;
         }
 
-        if self.selection.is_caret() {
-            if movement == Movement::Grapheme(Direction::Upstream) {
-                if self.selection.active == 0 {
-                    return;
+        let old_display = cx
+            .text_context
+            .plain_editors
+            .get(entity)
+            .map(|e| e.text().to_string())
+            .unwrap_or_default();
+
+        let Some(mut driver) = cx.text_context.editor_driver(entity) else { return };
+        let old_selection = driver.editor.raw_selection().text_range();
+        match movement {
+            DeleteMovement::BackwardGrapheme => driver.backdelete(),
+            DeleteMovement::BackwardWord => driver.backdelete_word(),
+            DeleteMovement::BackwardToLineStart => {
+                if driver.editor.raw_selection().is_collapsed() {
+                    driver.select_to_line_start();
                 }
-                if let Some(text) = cx.style.text.get_mut(cx.current) {
-                    let old_display = text.clone();
-                    let del_offset = offset_for_delete_backwards(&self.selection, text);
-                    let del_range = del_offset..self.selection.active;
-                    let real_del_range = Self::selection_display_to_real(
-                        &old_display,
-                        &self.real_text,
-                        Selection::new(del_range.start, del_range.end),
-                    )
-                    .range();
-
-                    self.selection = Selection::caret(del_range.start);
-
-                    text.edit(del_range, "");
-                    self.real_text.edit(real_del_range, "");
-
-                    self.sync_display_text(cx);
-                    cx.style.needs_access_update(cx.current);
-                }
-            } else if let Some(text) = cx.style.text.get_mut(cx.current)
-                && let Some(paragraph) = cx.text_context.text_paragraphs.get(cx.current)
-            {
-                let old_display = text.clone();
-                let to_delete = apply_movement(movement, self.selection, text, paragraph, true);
-                let real_to_delete =
-                    Self::selection_display_to_real(&old_display, &self.real_text, to_delete);
-                self.selection = to_delete;
-                let new_cursor_pos = self.selection.min();
-
-                text.edit(to_delete.range(), "");
-                self.real_text.edit(real_to_delete.range(), "");
-                self.selection = Selection::caret(new_cursor_pos);
-
-                self.sync_display_text(cx);
-                cx.style.needs_access_update(cx.current);
+                driver.delete_selection();
             }
-        } else if let Some(text) = cx.style.text.get_mut(cx.current) {
-            let old_display = text.clone();
-            let del_range = self.selection.range();
-            let real_del_range =
-                Self::selection_display_to_real(&old_display, &self.real_text, self.selection)
-                    .range();
+            DeleteMovement::ForwardGrapheme => driver.delete(),
+            DeleteMovement::ForwardWord => driver.delete_word(),
+        }
+        let removed_len = old_display.len() - driver.editor.raw_text().len();
+        let new_cursor = driver.editor.raw_selection().text_range().start;
+        drop(driver);
 
-            self.selection = Selection::caret(del_range.start);
-
-            text.edit(del_range, "");
-            self.real_text.edit(real_del_range, "");
-
-            self.sync_display_text(cx);
-            cx.style.needs_access_update(cx.current);
+        if removed_len != 0 {
+            let start = if !old_selection.is_empty() {
+                old_selection.start
+            } else {
+                match movement {
+                    DeleteMovement::BackwardGrapheme
+                    | DeleteMovement::BackwardWord
+                    | DeleteMovement::BackwardToLineStart => new_cursor,
+                    DeleteMovement::ForwardGrapheme | DeleteMovement::ForwardWord => {
+                        old_selection.start
+                    }
+                }
+            };
+            let removed_display_range = start..start + removed_len;
+            let removed_real_range = if old_display == self.real_text {
+                removed_display_range
+            } else {
+                Self::range_display_to_real(&old_display, &self.real_text, removed_display_range)
+            };
+            if removed_real_range.start < removed_real_range.end {
+                self.real_text.replace_range(removed_real_range, "");
+            }
         }
 
         self.show_placeholder.set(self.real_text.is_empty());
+        self.resync_display_text(cx);
+        cx.style.needs_access_update(entity);
+        self.rebuild_shaped_cache(cx);
     }
 
     fn reset_text(&mut self, cx: &mut EventContext) {
-        if let Some(text) = cx.style.text.get_mut(cx.current) {
-            text.clear();
-            self.real_text.clear();
-            self.selection = Selection::caret(0);
-            self.show_placeholder.set(true);
-            self.sync_display_text(cx);
-            cx.style.needs_access_update(cx.current);
+        let entity = cx.current;
+        self.real_text.clear();
+        self.show_placeholder.set(true);
+        let display = self.display_text_from_real();
+        if let Some(editor) = cx.text_context.plain_editors.get_mut(entity) {
+            editor.set_text(&display);
         }
+        if let Some(mut driver) = cx.text_context.editor_driver(entity) {
+            driver.select_byte_range(0, 0);
+        }
+        cx.style.needs_access_update(entity);
+        self.rebuild_shaped_cache(cx);
     }
 
     /// When IME is enabled, the cursor movement logic will be controlled by [`update_preedit`].
     ///
     /// [`update_preedit`]: Textbox::update_preedit
-    fn move_cursor(&mut self, cx: &mut EventContext, movement: Movement, selection: bool) {
-        if let Some(text) = cx.style.text.get_mut(cx.current)
-            && let Some(paragraph) = cx.text_context.text_paragraphs.get(cx.current)
-        {
-            let new_selection =
-                apply_movement(movement, self.selection, text, paragraph, selection);
-            self.selection = new_selection;
-            cx.needs_redraw();
-            cx.style.needs_access_update(cx.current);
+    fn move_cursor(&mut self, cx: &mut EventContext, movement: TextMovement, selection: bool) {
+        let entity = cx.current;
+        let Some(mut driver) = cx.text_context.editor_driver(entity) else { return };
+        match (movement, selection) {
+            (TextMovement::Left, false) => driver.move_left(),
+            (TextMovement::Left, true) => driver.select_left(),
+            (TextMovement::Right, false) => driver.move_right(),
+            (TextMovement::Right, true) => driver.select_right(),
+            (TextMovement::WordLeft, false) => driver.move_word_left(),
+            (TextMovement::WordLeft, true) => driver.select_word_left(),
+            (TextMovement::WordRight, false) => driver.move_word_right(),
+            (TextMovement::WordRight, true) => driver.select_word_right(),
+            (TextMovement::Up, false) => driver.move_up(),
+            (TextMovement::Up, true) => driver.select_up(),
+            (TextMovement::Down, false) => driver.move_down(),
+            (TextMovement::Down, true) => driver.select_down(),
+            (TextMovement::LineStart, false) => driver.move_to_line_start(),
+            (TextMovement::LineStart, true) => driver.select_to_line_start(),
+            (TextMovement::LineEnd, false) => driver.move_to_line_end(),
+            (TextMovement::LineEnd, true) => driver.select_to_line_end(),
         }
+        drop(driver);
+        cx.needs_redraw();
+        cx.style.needs_access_update(entity);
     }
 
     fn select_all(&mut self, cx: &mut EventContext) {
         if self.show_placeholder.get() {
             return;
         }
-        if let Some(text) = cx.style.text.get(cx.current) {
-            self.selection.anchor = 0;
-            self.selection.active = text.len();
-            cx.needs_redraw();
-            cx.style.needs_access_update(cx.current);
+        let entity = cx.current;
+        if let Some(mut driver) = cx.text_context.editor_driver(entity) {
+            driver.select_all();
         }
+        cx.needs_redraw();
+        cx.style.needs_access_update(entity);
     }
 
     fn select_word(&mut self, cx: &mut EventContext) {
         if self.show_placeholder.get() {
             return;
         }
-        self.move_cursor(cx, Movement::Word(Direction::Upstream), false);
-        self.move_cursor(cx, Movement::Word(Direction::Downstream), true);
+        self.move_cursor(cx, TextMovement::WordLeft, false);
+        self.move_cursor(cx, TextMovement::WordRight, true);
     }
 
     fn select_paragraph(&mut self, cx: &mut EventContext) {
         if self.show_placeholder.get() {
             return;
         }
-        self.move_cursor(cx, Movement::ParagraphStart, false);
-        self.move_cursor(cx, Movement::ParagraphEnd, true);
-    }
-
-    fn deselect(&mut self) {
-        self.selection = Selection::caret(self.selection.active);
+        let entity = cx.current;
+        let Some(mut driver) = cx.text_context.editor_driver(entity) else { return };
+        let text = driver.editor.raw_text();
+        let cursor = driver.editor.raw_selection().focus().index();
+        let start = text[..cursor].rfind('\n').map_or(0, |index| index + 1);
+        let end = text[cursor..].find('\n').map_or(text.len(), |index| cursor + index);
+        driver.select_byte_range(start, end);
+        drop(driver);
+        cx.needs_redraw();
+        cx.style.needs_access_update(entity);
     }
 
     /// These input coordinates should be physical coordinates, i.e. what the mouse events provide.
@@ -611,7 +795,7 @@ where
     fn coordinates_global_to_text(&self, cx: &EventContext, x: f32, y: f32) -> (f32, f32) {
         let bounds = cx.bounds();
 
-        if let Some(paragraph) = cx.text_context.text_paragraphs.get(cx.current) {
+        if let Some(shaped) = cx.text_context.text_shaped.get(cx.current) {
             let padding_left = cx
                 .style
                 .padding_left
@@ -662,7 +846,7 @@ where
                 Alignment::BottomRight => (1.0, 1.0),
             };
 
-            top *= bounds.height() - padding_top - padding_bottom - paragraph.height();
+            top *= bounds.height() - padding_top - padding_bottom - shaped.height();
 
             let x = x - bounds.x - padding_left;
             let y = y - bounds.y - padding_top - top;
@@ -675,77 +859,56 @@ where
 
     /// This function takes window-global physical coordinates.
     fn hit(&mut self, cx: &mut EventContext, x: f32, y: f32, selection: bool) {
-        if let Some(text) = cx.style.text.get(cx.current)
-            && let Some(paragraph) = cx.text_context.text_paragraphs.get(cx.current)
-        {
-            let (mut x, mut y) = (x, y);
+        let entity = cx.current;
+        let (mut x, mut y) = (x, y);
 
-            if let Some(inv_transform) = cx.transform().invert() {
-                let point = inv_transform.map_point(Point::new(x, y));
-                x = point.x;
-                y = point.y;
-            }
-
-            x -= self.transform.borrow().0;
-            y -= self.transform.borrow().1;
-
-            let gp = paragraph
-                .get_glyph_position_at_coordinate(self.coordinates_global_to_text(cx, x, y));
-            let num_graphemes = text.graphemes(true).count();
-            let pos = (gp.position as usize).min(num_graphemes);
-            let mut cursor = text.len();
-            for (i, (j, _)) in text.grapheme_indices(true).enumerate() {
-                if pos == i {
-                    cursor = j;
-                    break;
-                }
-            }
-
-            if selection {
-                self.selection.active = cursor;
-            } else {
-                self.selection = Selection::caret(cursor);
-            }
-
-            cx.needs_redraw();
-            cx.style.needs_access_update(cx.current);
+        if let Some(inv_transform) = cx.transform().invert() {
+            let point = inv_transform.map_point(Point::new(x, y));
+            x = point.x;
+            y = point.y;
         }
+
+        let x = x - self.transform.borrow().0;
+        let y = y - self.transform.borrow().1;
+        let (local_x, local_y) = self.coordinates_global_to_text(cx, x, y);
+
+        if let Some(mut driver) = cx.text_context.editor_driver(entity) {
+            if selection {
+                driver.extend_selection_to_point(local_x, local_y);
+            } else {
+                driver.move_to_point(local_x, local_y);
+            }
+        } else {
+            return;
+        }
+
+        cx.needs_redraw();
+        cx.style.needs_access_update(entity);
     }
 
     /// This function takes window-global physical coordinates.
     fn drag(&mut self, cx: &mut EventContext, x: f32, y: f32) {
-        if let Some(text) = cx.style.text.get(cx.current)
-            && let Some(paragraph) = cx.text_context.text_paragraphs.get(cx.current)
-        {
-            let (mut x, mut y) = (x, y);
+        let entity = cx.current;
+        let (mut x, mut y) = (x, y);
 
-            if let Some(inv_transform) = cx.transform().invert() {
-                let point = inv_transform.map_point(Point::new(x, y));
-                x = point.x;
-                y = point.y;
-            }
-
-            x -= self.transform.borrow().0;
-            y -= self.transform.borrow().1;
-
-            let gp = paragraph
-                .get_glyph_position_at_coordinate(self.coordinates_global_to_text(cx, x, y));
-            let num_graphemes = text.graphemes(true).count();
-            let pos = (gp.position as usize).min(num_graphemes);
-
-            let mut cursor = text.len();
-            for (i, (j, _)) in text.grapheme_indices(true).enumerate() {
-                if pos == i {
-                    cursor = j;
-                    break;
-                }
-            }
-
-            self.selection.active = cursor;
-
-            cx.needs_redraw();
-            cx.style.needs_access_update(cx.current);
+        if let Some(inv_transform) = cx.transform().invert() {
+            let point = inv_transform.map_point(Point::new(x, y));
+            x = point.x;
+            y = point.y;
         }
+
+        let x = x - self.transform.borrow().0;
+        let y = y - self.transform.borrow().1;
+        let (local_x, local_y) = self.coordinates_global_to_text(cx, x, y);
+
+        if let Some(mut driver) = cx.text_context.editor_driver(entity) {
+            driver.extend_selection_to_point(local_x, local_y);
+        } else {
+            return;
+        }
+
+        cx.needs_redraw();
+        cx.style.needs_access_update(entity);
     }
 
     // /// This function takes window-global physical dimensions.
@@ -753,14 +916,17 @@ where
 
     #[cfg(feature = "clipboard")]
     fn clone_selected(&self, cx: &mut EventContext) -> Option<String> {
-        if let Some(text) = cx.style.text.get(cx.current) {
-            let real_selection =
-                Self::selection_display_to_real(text, &self.real_text, self.selection);
-            let substring = &self.real_text[real_selection.range()];
-            return Some(substring.to_string());
+        let entity = cx.current;
+        let editor = cx.text_context.plain_editors.get(entity)?;
+        let display = editor.text().to_string();
+        let range = editor.raw_selection().text_range();
+        let real_range = Self::range_display_to_real(&display, &self.real_text, range);
+        let start = real_range.start.min(self.real_text.len());
+        let end = real_range.end.min(self.real_text.len());
+        if start >= end {
+            return Some(String::new());
         }
-
-        None
+        Some(self.real_text[start..end].to_string())
     }
 
     fn clone_text(&self, _cx: &mut EventContext) -> String {
@@ -816,190 +982,151 @@ where
     }
 
     fn draw_selection(&self, cx: &mut DrawContext, canvas: &Canvas) {
-        if !self.selection.is_caret()
-            && let Some(paragraph) = cx.text_context.text_paragraphs.get(cx.current)
-            && let Some(text) = cx.style.text.get(cx.current)
-        {
-            let min = text.current_grapheme_offset(self.selection.min());
-            let max = text.current_grapheme_offset(self.selection.max());
+        let entity = cx.current;
+        let is_collapsed =
+            cx.text_context.plain_editors.get(entity).map(|e| e.raw_selection().is_collapsed());
+        if is_collapsed != Some(false) {
+            return;
+        }
 
-            let cursor_rects = paragraph.get_rects_for_range(
-                min..max,
-                RectHeightStyle::Tight,
-                RectWidthStyle::Tight,
-            );
+        let bounds = cx.bounds();
+        let alignment = cx.alignment();
 
-            for cursor_rect in cursor_rects {
-                let bounds = cx.bounds();
+        let (mut top, _left) = match alignment {
+            Alignment::TopLeft => (0.0, 0.0),
+            Alignment::TopCenter => (0.0, 0.5),
+            Alignment::TopRight => (0.0, 1.0),
+            Alignment::Left => (0.5, 0.0),
+            Alignment::Center => (0.5, 0.5),
+            Alignment::Right => (0.5, 1.0),
+            Alignment::BottomLeft => (1.0, 0.0),
+            Alignment::BottomCenter => (1.0, 0.5),
+            Alignment::BottomRight => (1.0, 1.0),
+        };
 
-                let alignment = cx.alignment();
+        let padding_top = match cx.padding_top() {
+            Units::Pixels(val) => val,
+            _ => 0.0,
+        };
+        let padding_bottom = match cx.padding_bottom() {
+            Units::Pixels(val) => val,
+            _ => 0.0,
+        };
 
-                let (mut top, left) = match alignment {
-                    Alignment::TopLeft => (0.0, 0.0),
-                    Alignment::TopCenter => (0.0, 0.5),
-                    Alignment::TopRight => (0.0, 1.0),
-                    Alignment::Left => (0.5, 0.0),
-                    Alignment::Center => (0.5, 0.5),
-                    Alignment::Right => (0.5, 1.0),
-                    Alignment::BottomLeft => (1.0, 0.0),
-                    Alignment::BottomCenter => (1.0, 0.5),
-                    Alignment::BottomRight => (1.0, 1.0),
-                };
+        let text_height =
+            cx.text_context.text_shaped.get(entity).map(|s| s.height()).unwrap_or(0.0);
 
-                let padding_top = match cx.padding_top() {
-                    Units::Pixels(val) => val,
-                    _ => 0.0,
-                };
+        top *= bounds.height() - padding_top - padding_bottom - text_height;
 
-                let padding_bottom = match cx.padding_bottom() {
-                    Units::Pixels(val) => val,
-                    _ => 0.0,
-                };
+        let mut padding_left = match cx.padding_left() {
+            Units::Pixels(val) => val,
+            _ => 0.0,
+        };
+        let mut padding_right = match cx.padding_right() {
+            Units::Pixels(val) => val,
+            _ => 0.0,
+        };
+        if resolved_text_direction(cx.style, entity) == crate::style::Direction::RightToLeft {
+            std::mem::swap(&mut padding_left, &mut padding_right);
+        }
 
-                top *= bounds.height() - padding_top - padding_bottom - paragraph.height();
+        let mut rects = Vec::new();
+        if let Some(editor) = cx.text_context.plain_editors.get(entity) {
+            editor.selection_geometry_with(|bbox, _line_idx| rects.push(bbox));
+        }
 
-                let mut padding_left = match cx.padding_left() {
-                    Units::Pixels(val) => val,
-                    _ => 0.0,
-                };
+        let mut paint = Paint::default();
+        paint.set_anti_alias(true);
+        paint.set_style(PaintStyle::Fill);
+        paint.set_color(cx.selection_color());
 
-                let mut padding_right = match cx.padding_right() {
-                    Units::Pixels(val) => val,
-                    _ => 0.0,
-                };
-
-                if resolved_text_direction(cx.style, cx.current)
-                    == crate::style::Direction::RightToLeft
-                {
-                    std::mem::swap(&mut padding_left, &mut padding_right);
-                }
-
-                let x = bounds.x + padding_left + cursor_rect.rect.left + left;
-                let y = bounds.y + padding_top + cursor_rect.rect.top + top;
-
-                let x2 = x + (cursor_rect.rect.right - cursor_rect.rect.left);
-                let y2 = y + (cursor_rect.rect.bottom - cursor_rect.rect.top);
-
-                let mut paint = Paint::default();
-                paint.set_anti_alias(true);
-                paint.set_style(PaintStyle::Fill);
-                paint.set_color(cx.selection_color());
-
-                canvas.draw_rect(Rect::new(x, y, x2, y2), &paint);
-            }
+        for bbox in rects {
+            let x = bounds.x + padding_left + bbox.x0 as f32;
+            let y = bounds.y + padding_top + top + bbox.y0 as f32;
+            let x2 = bounds.x + padding_left + bbox.x1 as f32;
+            let y2 = bounds.y + padding_top + top + bbox.y1 as f32;
+            canvas.draw_rect(Rect::new(x, y, x2, y2), &paint);
         }
     }
 
     /// Draw text caret for the current view.
     pub fn draw_text_caret(&self, cx: &mut DrawContext, canvas: &Canvas) {
-        if let Some(paragraph) = cx.text_context.text_paragraphs.get(cx.current)
-            && let Some(text) = cx.style.text.get(cx.current)
-        {
-            let bounds = cx.bounds();
+        let entity = cx.current;
+        let bounds = cx.bounds();
 
-            let current = text.current_grapheme_offset(self.selection.active);
+        let cursor_rect = cx
+            .text_context
+            .plain_editors
+            .get(entity)
+            .and_then(|editor| editor.cursor_geometry(1.0));
+        let Some(cursor_rect) = cursor_rect else { return };
 
-            let grapheme_count = text.graphemes(true).count();
-            let (range_start, range_end, use_trailing_edge) = if current < grapheme_count {
-                (current, current + 1, false)
-            } else if current > 0 {
-                // At end-of-text, use the previous grapheme box and place the caret on its trailing edge.
-                (current - 1, current, true)
-            } else {
-                // Empty text: anchor caret to the paragraph's first position.
-                (0, 1, false)
-            };
+        let text_height =
+            cx.text_context.text_shaped.get(entity).map(|s| s.height()).unwrap_or(0.0);
+        let text_max_w =
+            cx.text_context.text_shaped.get(entity).map(|s| s.max_intrinsic_width()).unwrap_or(0.0);
 
-            let rects = paragraph.get_rects_for_range(
-                range_start..range_end,
-                RectHeightStyle::Tight,
-                RectWidthStyle::Tight,
-            );
+        let alignment = cx.alignment();
+        let (mut top, _) = match alignment {
+            Alignment::TopLeft => (0.0_f32, 0.0),
+            Alignment::TopCenter => (0.0, 0.5),
+            Alignment::TopRight => (0.0, 1.0),
+            Alignment::Left => (0.5, 0.0),
+            Alignment::Center => (0.5, 0.5),
+            Alignment::Right => (0.5, 1.0),
+            Alignment::BottomLeft => (1.0, 0.0),
+            Alignment::BottomCenter => (1.0, 0.5),
+            Alignment::BottomRight => (1.0, 1.0),
+        };
+        let padding_top = match cx.padding_top() {
+            Units::Pixels(v) => v,
+            _ => 0.0,
+        };
+        let padding_bottom = match cx.padding_bottom() {
+            Units::Pixels(v) => v,
+            _ => 0.0,
+        };
+        top *= bounds.height() - padding_top - padding_bottom - text_height;
 
-            let Some(cursor_rect) = rects.first() else {
-                return;
-            };
+        let mut padding_left = match cx.padding_left() {
+            Units::Pixels(v) => v,
+            _ => 0.0,
+        };
+        let mut padding_right = match cx.padding_right() {
+            Units::Pixels(v) => v,
+            _ => 0.0,
+        };
+        if resolved_text_direction(cx.style, entity) == crate::style::Direction::RightToLeft {
+            std::mem::swap(&mut padding_left, &mut padding_right);
+        }
 
-            let alignment = cx.alignment();
+        let x = (bounds.x + padding_left + cursor_rect.x0 as f32).round();
+        let y = (bounds.y + padding_top + top + cursor_rect.y0 as f32).round();
+        let x2 = x + 1.0;
+        let y2 = y + (cursor_rect.y1 - cursor_rect.y0) as f32;
 
-            let (mut top, _) = match alignment {
-                Alignment::TopLeft => (0.0, 0.0),
-                Alignment::TopCenter => (0.0, 0.5),
-                Alignment::TopRight => (0.0, 1.0),
-                Alignment::Left => (0.5, 0.0),
-                Alignment::Center => (0.5, 0.5),
-                Alignment::Right => (0.5, 1.0),
-                Alignment::BottomLeft => (1.0, 0.0),
-                Alignment::BottomCenter => (1.0, 0.5),
-                Alignment::BottomRight => (1.0, 1.0),
-            };
+        let mut paint = Paint::default();
+        paint.set_anti_alias(true);
+        paint.set_style(PaintStyle::Fill);
+        paint.set_color(cx.caret_color());
+        canvas.draw_rect(Rect::new(x, y, x2, y2), &paint);
 
-            let padding_top = match cx.padding_top() {
-                Units::Pixels(val) => val,
-                _ => 0.0,
-            };
-
-            let padding_bottom = match cx.padding_bottom() {
-                Units::Pixels(val) => val,
-                _ => 0.0,
-            };
-
-            top *= bounds.height() - padding_top - padding_bottom - paragraph.height();
-
-            let mut padding_left = match cx.padding_left() {
-                Units::Pixels(val) => val,
-                _ => 0.0,
-            };
-
-            let mut padding_right = match cx.padding_right() {
-                Units::Pixels(val) => val,
-                _ => 0.0,
-            };
-
-            if resolved_text_direction(cx.style, cx.current) == crate::style::Direction::RightToLeft
-            {
-                std::mem::swap(&mut padding_left, &mut padding_right);
-            }
-
-            let caret_x =
-                if use_trailing_edge { cursor_rect.rect.right } else { cursor_rect.rect.left };
-
-            let x = (bounds.x + padding_left + caret_x).round();
-            let y = (bounds.y + padding_top + cursor_rect.rect.top + top).round();
-
-            let x2 = x + 1.0;
-            let y2 = y + (cursor_rect.rect.bottom - cursor_rect.rect.top);
-
-            let mut paint = Paint::default();
-            paint.set_anti_alias(true);
-            paint.set_style(PaintStyle::Fill);
-            paint.set_color(cx.caret_color());
-
-            canvas.draw_rect(Rect::new(x, y, x2, y2), &paint);
-
-            let mut transform = self.transform.borrow_mut();
-
-            let text_bounds = BoundingBox::from_min_max(
-                bounds.x + padding_left,
-                bounds.y + padding_top + top,
-                bounds.x + padding_left + paragraph.max_intrinsic_width(),
-                bounds.y + padding_top + top + paragraph.height(),
-            );
-
-            let mut bounds = bounds;
-
-            bounds = bounds.shrink_sides(padding_left, padding_top, padding_right, padding_bottom);
-
-            let (tx, ty) = enforce_text_bounds(&text_bounds, &bounds, (transform.0, transform.1));
-
-            let caret_box = BoundingBox::from_min_max(x, y, x2, y2);
-
-            let (new_tx, new_ty) = ensure_visible(&caret_box, &bounds, (tx, ty));
-
-            if new_tx != transform.0 || new_ty != transform.1 {
-                *transform = (new_tx, new_ty);
-                cx.needs_redraw();
-            }
+        let mut transform = self.transform.borrow_mut();
+        let text_bounds = BoundingBox::from_min_max(
+            bounds.x + padding_left,
+            bounds.y + padding_top + top,
+            bounds.x + padding_left + text_max_w,
+            bounds.y + padding_top + top + text_height,
+        );
+        let mut clip_bounds = bounds;
+        clip_bounds =
+            clip_bounds.shrink_sides(padding_left, padding_top, padding_right, padding_bottom);
+        let (tx, ty) = enforce_text_bounds(&text_bounds, &clip_bounds, (transform.0, transform.1));
+        let caret_box = BoundingBox::from_min_max(x, y, x2, y2);
+        let (new_tx, new_ty) = ensure_visible(&caret_box, &clip_bounds, (tx, ty));
+        if new_tx != transform.0 || new_ty != transform.1 {
+            *transform = (new_tx, new_ty);
+            cx.needs_redraw();
         }
     }
 }
@@ -1083,16 +1210,17 @@ where
             let entity = handle.entity();
             let new_mask = mask.get().into();
             let mut display_text = String::new();
+            let mut display_overflow = false;
+            let mut width = None;
             handle = handle.modify(|textbox| {
-                let old_display = textbox.display_text_from_real();
                 textbox.mask_char.set_if_changed(new_mask);
-                let new_display = textbox.display_text_from_real();
-                textbox.remap_selection_for_display_change(&old_display, &new_display);
-                display_text = new_display;
+                display_text = textbox.display_text_from_real();
+                display_overflow = !textbox.edit;
+                width = textbox.last_width.get();
             });
-            handle = handle.text(display_text);
-            handle.context().style.needs_text_update(entity);
-            handle.context().needs_redraw(entity);
+            let cx = handle.context();
+            let align = push_editor_text_and_rebuild(entity, cx, &display_text, display_overflow, width);
+            handle.modify(|textbox| textbox.last_align.set(Some(align)));
         })
     }
 
@@ -1106,23 +1234,24 @@ where
             let entity = handle.entity();
             let new_visible = visible.get().into();
             let mut display_text = String::new();
+            let mut display_overflow = false;
+            let mut width = None;
             let mut changed = false;
 
             handle = handle.modify(|textbox| {
                 if textbox.mask_visible != new_visible {
-                    let old_display = textbox.display_text_from_real();
                     textbox.mask_visible = new_visible;
-                    let new_display = textbox.display_text_from_real();
-                    textbox.remap_selection_for_display_change(&old_display, &new_display);
-                    display_text = new_display;
+                    display_text = textbox.display_text_from_real();
+                    display_overflow = !textbox.edit;
+                    width = textbox.last_width.get();
                     changed = true;
                 }
             });
 
             if changed {
-                handle = handle.text(display_text);
-                handle.context().style.needs_text_update(entity);
-                handle.context().needs_redraw(entity);
+                let cx = handle.context();
+                let align = push_editor_text_and_rebuild(entity, cx, &display_text, display_overflow, width);
+                handle.modify(|textbox| textbox.last_align.set(Some(align)));
             }
         })
     }
@@ -1160,6 +1289,67 @@ where
     }
 }
 
+fn grapheme_index_to_byte(text: &str, idx: usize) -> usize {
+    text.grapheme_indices(true).nth(idx).map(|(byte, _)| byte).unwrap_or(text.len())
+}
+
+fn byte_to_grapheme_index(text: &str, byte_offset: usize) -> usize {
+    text.grapheme_indices(true).take_while(|(byte, _)| *byte < byte_offset).count()
+}
+
+/// Pushes `display` into `entity`'s `PlainEditor` (if it differs from the editor's current
+/// text) and unconditionally rebuilds the entity's shaped-glyph cache. Used from contexts
+/// (initial construction, value/placeholder/mask-visibility changes) where only a `Context`
+/// (not an `EventContext`, nor a `Textbox`'s cached-generation state) is available.
+fn push_editor_text_and_rebuild(
+    entity: Entity,
+    cx: &mut Context,
+    display: &str,
+    display_overflow: bool,
+    width: Option<f32>,
+) -> parley::Alignment {
+    if let Some(mut driver) = cx.text_context.editor_driver(entity) {
+        let old_display = driver.editor.raw_text();
+        if old_display != display {
+            let selection = driver.editor.raw_selection();
+            let anchor = byte_to_grapheme_index(old_display, selection.anchor().index());
+            let focus = byte_to_grapheme_index(old_display, selection.focus().index());
+            driver.editor.set_text(display);
+            driver.select_byte_range(
+                grapheme_index_to_byte(display, anchor),
+                grapheme_index_to_byte(display, focus),
+            );
+        }
+    }
+
+    cx.style.set_editor_text_direction(&cx.tree, entity, display);
+    let align = resolve_parley_alignment(&cx.style, entity);
+
+    if let Some(mut driver) = cx.text_context.editor_driver(entity) {
+        driver.editor.set_alignment(align);
+        let layout = driver.layout().clone();
+        let text = driver.editor.raw_text().to_string();
+        drop(driver);
+        let pre_shaped = pre_shaped_from_editor_layout(
+            entity,
+            &cx.style,
+            &cx.tree,
+            &text,
+            &layout,
+            &mut cx.text_context,
+            display_overflow,
+        );
+        let mut shaped = ShapedText::new(pre_shaped);
+        shaped.layout(width.unwrap_or(f32::MAX));
+        cx.text_context.text_shaped.insert(entity, shaped);
+    }
+
+    cx.style.needs_relayout(entity);
+    cx.needs_redraw(entity);
+    cx.style.needs_access_update(entity);
+    align
+}
+
 /// Converts a byte offset (relative to line start) into a character index
 /// within the `character_lengths` array for AccessKit text positioning.
 fn byte_offset_to_char_index(character_lengths: &[u8], byte_offset: usize) -> usize {
@@ -1171,6 +1361,806 @@ fn byte_offset_to_char_index(character_lengths: &[u8], byte_offset: usize) -> us
         }
     }
     character_lengths.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::EventManager;
+
+    #[test]
+    fn select_paragraph_includes_soft_wrapped_lines_only() {
+        let text = "first \u{e9} paragraph wraps across lines\nsecond paragraph also wraps\n";
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        let entity = Textbox::new_multiline(&mut cx, Signal::new(text.to_string()), true).entity();
+        crate::systems::binding_system(&mut cx);
+        let editor = cx.text_context.plain_editors.get_mut(entity).unwrap();
+        editor.set_width(Some(50.0));
+
+        for (cursor, expected) in [
+            (10, "first \u{e9} paragraph wraps across lines"),
+            (text.find("also").unwrap(), "second paragraph also wraps"),
+            (text.len(), ""),
+        ] {
+            let mut driver = cx.text_context.editor_driver(entity).unwrap();
+            assert!(driver.layout().len() > 3);
+            driver.select_byte_range(cursor, cursor);
+            drop(driver);
+            cx.emit_to(entity, TextEvent::SelectParagraph);
+            EventManager::new().flush_events(&mut cx, |_| {});
+            let editor = cx.text_context.plain_editors.get(entity).unwrap();
+            let range = editor.raw_selection().text_range();
+            assert_eq!(&editor.raw_text()[range], expected);
+        }
+    }
+
+    #[test]
+    fn masked_preedit_never_enters_editor_as_plaintext() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        let entity = Textbox::new(&mut cx, Signal::new(String::new()))
+            .mask_char(Some('\u{25cf}'))
+            .entity();
+        crate::systems::binding_system(&mut cx);
+
+        cx.emit_to(entity, TextEvent::UpdatePreedit("\u{e9}x".into(), Some((2, 3))));
+        EventManager::new().flush_events(&mut cx, |_| {});
+        let editor = cx.text_context.plain_editors.get(entity).unwrap();
+        assert_eq!(editor.raw_text(), "\u{25cf}\u{25cf}");
+        assert_eq!(editor.raw_selection().text_range(), 3..6);
+
+        cx.emit_to(entity, TextEvent::UpdatePreedit("\u{e9}".into(), Some((2, 2))));
+        EventManager::new().flush_events(&mut cx, |_| {});
+        let editor = cx.text_context.plain_editors.get(entity).unwrap();
+        assert_eq!(editor.raw_text(), "\u{25cf}");
+        assert_eq!(editor.raw_selection().text_range(), 3..3);
+
+        cx.emit_to(entity, TextEvent::ClearPreedit);
+        EventManager::new().flush_events(&mut cx, |_| {});
+        assert_eq!(cx.text_context.plain_editors.get(entity).unwrap().raw_text(), "");
+    }
+
+    #[test]
+    fn preedit_over_selection_restores_it_for_cancel_and_commit() {
+        for masked in [false, true] {
+            let mut cx = Context::new();
+            cx.windows.insert(Entity::root(), Default::default());
+            let entity = Textbox::new(&mut cx, Signal::new("a\u{e9}c".to_string()))
+                .mask_char(masked.then_some('*'))
+                .entity();
+            crate::systems::binding_system(&mut cx);
+            let end = if masked { 2 } else { 3 };
+            cx.text_context.editor_driver(entity).unwrap().select_byte_range(1, end);
+
+            for commit in [false, true] {
+                cx.emit_to(entity, TextEvent::UpdatePreedit("x".into(), Some((1, 1))));
+                cx.emit_to(entity, TextEvent::UpdatePreedit("xy".into(), Some((2, 2))));
+                cx.emit_to(entity, TextEvent::ClearPreedit);
+                EventManager::new().flush_events(&mut cx, |_| {});
+                let editor = cx.text_context.plain_editors.get(entity).unwrap();
+                assert_eq!(editor.raw_text(), if masked { "***" } else { "a\u{e9}c" });
+                assert_eq!(editor.raw_selection().text_range(), 1..end);
+                if commit {
+                    cx.emit_to(entity, TextEvent::InsertText("z".into()));
+                    EventManager::new().flush_events(&mut cx, |_| {});
+                    let view = cx.views.get(&entity).unwrap()
+                        .downcast_ref::<Textbox<Signal<String>, String>>().unwrap();
+                    assert_eq!(view.real_text, "azc");
+                    assert_eq!(cx.text_context.plain_editors.get(entity).unwrap().raw_text(), if masked { "***" } else { "azc" });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ending_edit_cancels_active_preedit() {
+        for (text, mask, expected) in [
+            ("abc", None, "abc"),
+            ("abc", Some('*'), "***"),
+            ("", None, "hint"),
+        ] {
+            for blur in [false, true] {
+                let mut cx = Context::new();
+                cx.windows.insert(Entity::root(), Default::default());
+                let entity = Textbox::new(&mut cx, Signal::new(text.to_string()))
+                    .placeholder("hint")
+                    .mask_char(mask)
+                    .entity();
+                crate::systems::binding_system(&mut cx);
+                cx.emit_to(entity, TextEvent::StartEdit);
+                EventManager::new().flush_events(&mut cx, |_| {});
+                if !text.is_empty() {
+                    cx.text_context.editor_driver(entity).unwrap().select_byte_range(1, 2);
+                }
+                cx.emit_to(entity, TextEvent::UpdatePreedit("xy".into(), Some((2, 2))));
+                EventManager::new().flush_events(&mut cx, |_| {});
+                assert!(cx.text_context.plain_editors.get(entity).unwrap().is_composing());
+
+                cx.emit_to(entity, if blur { TextEvent::Blur } else { TextEvent::EndEdit });
+                EventManager::new().flush_events(&mut cx, |_| {});
+                let editor = cx.text_context.plain_editors.get(entity).unwrap();
+                assert!(!editor.is_composing());
+                assert_eq!(editor.raw_text(), expected);
+                assert_eq!(cx.text_context.text_shaped.get(entity).unwrap().pre_shaped.text, expected);
+                let view = cx.views.get(&entity).unwrap()
+                    .downcast_ref::<Textbox<Signal<String>, String>>().unwrap();
+                assert_eq!(view.real_text, text);
+                assert!(!view.edit);
+            }
+        }
+    }
+
+    #[test]
+    fn trailing_newline_contributes_an_empty_line_to_height() {
+        for text in ["a\n", "\n"] {
+            let mut cx = Context::new();
+            cx.windows.insert(Entity::root(), Default::default());
+            let entity = Textbox::new_multiline(&mut cx, Signal::new(text.to_string()), true).entity();
+            crate::systems::binding_system(&mut cx);
+
+            let shaped = cx.text_context.text_shaped.get(entity).unwrap();
+            let lines: Vec<_> = shaped.pre_shaped.parley_layout.lines().collect();
+            assert_eq!(lines.len(), 2);
+            assert_eq!(shaped.line_count(), 2);
+            assert_eq!(shaped.get_line_number_at(text.len()), Some(1));
+            assert_eq!(shaped.height(), lines[1].metrics().block_max_coord);
+            assert!(shaped.height() > lines[0].metrics().block_max_coord);
+        }
+    }
+
+    #[test]
+    fn masked_deletion_uses_the_caret_and_selection() {
+        for (start, end, movement, expected) in [
+            (0, 0, DeleteMovement::ForwardGrapheme, "bc"),
+            (1, 1, DeleteMovement::BackwardGrapheme, "bc"),
+            (1, 2, DeleteMovement::ForwardGrapheme, "ac"),
+        ] {
+            let mut cx = Context::new();
+            cx.windows.insert(Entity::root(), Default::default());
+            let entity = Textbox::new(&mut cx, Signal::new("abc".to_string()))
+                .mask_char(Some('*'))
+                .entity();
+            crate::systems::binding_system(&mut cx);
+            cx.emit_to(entity, TextEvent::StartEdit);
+            EventManager::new().flush_events(&mut cx, |_| {});
+            cx.text_context.editor_driver(entity).unwrap().select_byte_range(start, end);
+            cx.emit_to(entity, TextEvent::DeleteText(movement));
+            EventManager::new().flush_events(&mut cx, |_| {});
+
+            let view = cx
+                .views
+                .get(&entity)
+                .unwrap()
+                .downcast_ref::<Textbox<Signal<String>, String>>()
+                .unwrap();
+            assert_eq!(view.real_text, expected);
+        }
+    }
+
+    #[test]
+    fn masked_insertion_that_joins_a_grapheme_keeps_one_mask() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        let entity = Textbox::new(&mut cx, Signal::new("e".to_string()))
+            .mask_char(Some('*'))
+            .entity();
+        crate::systems::binding_system(&mut cx);
+        cx.text_context.editor_driver(entity).unwrap().select_byte_range(1, 1);
+        cx.emit_to(entity, TextEvent::InsertText("\u{301}".into()));
+        EventManager::new().flush_events(&mut cx, |_| {});
+
+        let view = cx
+            .views
+            .get(&entity)
+            .unwrap()
+            .downcast_ref::<Textbox<Signal<String>, String>>()
+            .unwrap();
+        assert_eq!(view.real_text, "e\u{301}");
+        let editor = cx.text_context.plain_editors.get(entity).unwrap();
+        assert_eq!(editor.raw_text(), "*");
+        assert_eq!(editor.raw_selection().text_range(), 1..1);
+    }
+
+    #[test]
+    fn masked_deletion_that_joins_graphemes_regenerates_display() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        let entity = Textbox::new_multiline(
+            &mut cx,
+            Signal::new("e\n\u{301}".to_string()),
+            true,
+        )
+        .mask_char(Some('*'))
+        .entity();
+        crate::systems::binding_system(&mut cx);
+        assert_eq!(cx.text_context.plain_editors.get(entity).unwrap().raw_text(), "*\n*");
+        cx.emit_to(entity, TextEvent::StartEdit);
+        EventManager::new().flush_events(&mut cx, |_| {});
+        cx.text_context.editor_driver(entity).unwrap().select_byte_range(1, 2);
+        cx.emit_to(entity, TextEvent::DeleteText(DeleteMovement::ForwardGrapheme));
+        EventManager::new().flush_events(&mut cx, |_| {});
+
+        let view = cx.views.get(&entity).unwrap()
+            .downcast_ref::<Textbox<Signal<String>, String>>().unwrap();
+        assert_eq!(view.real_text, "e\u{301}");
+        let editor = cx.text_context.plain_editors.get(entity).unwrap();
+        assert_eq!(editor.raw_text(), "*");
+        assert_eq!(editor.raw_selection().text_range(), 1..1);
+    }
+
+    #[test]
+    fn placeholder_returns_after_deletion_and_cancelled_preedit() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        let entity = Textbox::new(&mut cx, Signal::new("x".to_string()))
+            .placeholder("hint")
+            .entity();
+        crate::systems::binding_system(&mut cx);
+        cx.emit_to(entity, TextEvent::StartEdit);
+        EventManager::new().flush_events(&mut cx, |_| {});
+        cx.text_context.editor_driver(entity).unwrap().select_byte_range(1, 1);
+        cx.emit_to(entity, TextEvent::DeleteText(DeleteMovement::BackwardGrapheme));
+        EventManager::new().flush_events(&mut cx, |_| {});
+        assert_eq!(cx.text_context.plain_editors.get(entity).unwrap().raw_text(), "hint");
+
+        cx.emit_to(entity, TextEvent::UpdatePreedit("x".into(), Some((1, 1))));
+        EventManager::new().flush_events(&mut cx, |_| {});
+        cx.emit_to(entity, TextEvent::ClearPreedit);
+        EventManager::new().flush_events(&mut cx, |_| {});
+        assert_eq!(cx.text_context.plain_editors.get(entity).unwrap().raw_text(), "hint");
+    }
+
+    #[test]
+    fn placeholder_remains_visible_when_insertion_is_rejected() {
+        for mask in [None, Some('*')] {
+            let mut cx = Context::new();
+            cx.windows.insert(Entity::root(), Default::default());
+            let entity = Textbox::new(&mut cx, Signal::new(String::new()))
+                .placeholder("hint")
+                .max_length(Some(0))
+                .mask_char(mask)
+                .entity();
+            crate::systems::binding_system(&mut cx);
+            cx.emit_to(entity, TextEvent::StartEdit);
+            cx.emit_to(entity, TextEvent::InsertText("x".into()));
+            EventManager::new().flush_events(&mut cx, |_| {});
+            let view = cx.views.get(&entity).unwrap()
+                .downcast_ref::<Textbox<Signal<String>, String>>().unwrap();
+            assert!(view.real_text.is_empty());
+            assert!(view.show_placeholder.get());
+            assert_eq!(cx.text_context.plain_editors.get(entity).unwrap().raw_text(), "hint");
+            assert_eq!(cx.text_context.text_shaped.get(entity).unwrap().pre_shaped.text, "hint");
+        }
+    }
+
+    #[test]
+    fn bound_mask_change_preserves_grapheme_selection() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        let mask = Signal::new(None::<char>);
+        let entity = Textbox::new(&mut cx, Signal::new("\u{e9}xy".to_string()))
+            .mask_char(mask)
+            .entity();
+        crate::systems::binding_system(&mut cx);
+        cx.text_context.editor_driver(entity).unwrap().select_byte_range(2, 3);
+
+        mask.set(Some('*'));
+        crate::systems::binding_system(&mut cx);
+        let editor = cx.text_context.plain_editors.get(entity).unwrap();
+        assert_eq!(editor.raw_text(), "***");
+        assert_eq!(editor.raw_selection().text_range(), 1..2);
+
+        mask.set(None);
+        crate::systems::binding_system(&mut cx);
+        let editor = cx.text_context.plain_editors.get(entity).unwrap();
+        assert_eq!(editor.raw_text(), "\u{e9}xy");
+        assert_eq!(editor.raw_selection().text_range(), 2..3);
+    }
+
+    #[test]
+    fn auto_direction_restyles_after_bound_and_edited_text_changes() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        cx.add_stylesheet(".item { width: 10px; } .item:dir(rtl) { width: 20px; }").unwrap();
+        let value = Signal::new("left".to_string());
+        let entity = Textbox::new(&mut cx, value).class("item").direction(Direction::Auto).entity();
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        assert!(cx.style.text.is_empty());
+        assert_eq!(cx.style.width.get(entity), Some(&Units::Pixels(10.0)));
+
+        value.set("\u{05d0}".to_string());
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        assert_eq!(cx.style.width.get(entity), Some(&Units::Pixels(20.0)));
+
+        cx.emit_to(entity, TextEvent::Clear);
+        cx.emit_to(entity, TextEvent::InsertText("left".into()));
+        EventManager::new().flush_events(&mut cx, |_| {});
+        crate::systems::style_system(&mut cx);
+        assert_eq!(cx.style.width.get(entity), Some(&Units::Pixels(10.0)));
+    }
+
+    #[test]
+    fn auto_direction_tracks_displayed_placeholder_mask_and_preedit() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        cx.add_stylesheet(".item { width: 10px; } .item:dir(rtl) { width: 20px; }").unwrap();
+        let value = Signal::new(String::new());
+        let mask = Signal::new(Some('*'));
+        let entity = Textbox::new(&mut cx, value)
+            .placeholder("\u{05d0}")
+            .mask_char(mask)
+            .class("item")
+            .direction(Direction::Auto)
+            .entity();
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        assert!(cx.style.text.is_empty());
+        assert_eq!(cx.style.width.get(entity), Some(&Units::Pixels(20.0)));
+
+        value.set("\u{05d1}".to_string());
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        assert_eq!(cx.text_context.plain_editors.get(entity).unwrap().raw_text(), "*");
+        assert_eq!(cx.style.width.get(entity), Some(&Units::Pixels(10.0)));
+
+        mask.set(None);
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        assert_eq!(cx.style.width.get(entity), Some(&Units::Pixels(20.0)));
+
+        cx.emit_to(entity, TextEvent::Clear);
+        cx.emit_to(entity, TextEvent::UpdatePreedit("abc".into(), Some((3, 3))));
+        EventManager::new().flush_events(&mut cx, |_| {});
+        crate::systems::style_system(&mut cx);
+        assert_eq!(cx.style.width.get(entity), Some(&Units::Pixels(10.0)));
+
+        cx.emit_to(entity, TextEvent::ClearPreedit);
+        EventManager::new().flush_events(&mut cx, |_| {});
+        crate::systems::style_system(&mut cx);
+        assert_eq!(cx.style.width.get(entity), Some(&Units::Pixels(20.0)));
+        assert!(cx.style.text.is_empty());
+    }
+
+    #[test]
+    fn editor_direction_is_cached_before_auto_and_restyles_dependents() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        cx.add_stylesheet(".other { width: 10px; } .item:dir(rtl) + .other { width: 20px; }")
+            .unwrap();
+        let value = Signal::new("left".to_string());
+        let direction = Signal::new(Direction::LeftToRight);
+        let mut other = Entity::null();
+        VStack::new(&mut cx, |cx| {
+            Textbox::new(cx, value).class("item").direction(direction);
+            other = Element::new(cx).class("other").entity();
+        });
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        assert_eq!(cx.style.width.get(other), Some(&Units::Pixels(10.0)));
+
+        value.set("\u{05d0}".to_string());
+        crate::systems::binding_system(&mut cx);
+        direction.set(Direction::Auto);
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        assert_eq!(cx.style.width.get(other), Some(&Units::Pixels(20.0)));
+
+        value.set("left".to_string());
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        assert_eq!(cx.style.width.get(other), Some(&Units::Pixels(10.0)));
+        assert!(cx.style.text.is_empty());
+    }
+
+    #[test]
+    fn bound_direction_updates_editor_alignment_and_cached_alignment() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        let value = Signal::new("left".to_string());
+        let entity = Textbox::new(&mut cx, value).direction(Direction::Auto).entity();
+        crate::systems::binding_system(&mut cx);
+        cx.text_context.plain_editors.get_mut(entity).unwrap().set_width(Some(200.0));
+
+        value.set("\u{05d0}\u{05d1}".to_string());
+        crate::systems::binding_system(&mut cx);
+        let mut driver = cx.text_context.editor_driver(entity).unwrap();
+        assert!(driver.layout().lines().next().unwrap().metrics().offset > 100.0);
+        drop(driver);
+
+        cx.emit_to(entity, TextEvent::Clear);
+        cx.emit_to(entity, TextEvent::InsertText("left".into()));
+        EventManager::new().flush_events(&mut cx, |_| {});
+        let mut driver = cx.text_context.editor_driver(entity).unwrap();
+        assert!(driver.layout().lines().next().unwrap().metrics().offset.abs() < 0.01);
+    }
+
+    #[test]
+    fn accessible_text_runs_include_trailing_whitespace() {
+        for text in ["hello ", "a \n", "a \r\n"] {
+            let mut cx = Context::new();
+            cx.windows.insert(Entity::root(), Default::default());
+            Textbox::new_multiline(&mut cx, Signal::new(text.to_string()), true);
+            crate::systems::binding_system(&mut cx);
+
+            let update = crate::systems::initial_accessibility_system(&mut cx);
+            let lines: Vec<_> =
+                update.nodes.iter().filter(|(_, node)| node.role() == Role::TextRun).collect();
+            assert!(!lines.is_empty());
+            assert_eq!(lines.iter().map(|(_, node)| node.value().unwrap()).collect::<String>(), text);
+            for (_, node) in lines {
+                let value = node.value().unwrap();
+                let lengths = node.character_lengths();
+                assert_eq!(lengths.iter().map(|&len| len as usize).sum::<usize>(), value.len());
+                assert_eq!(lengths.len(), value.graphemes(true).count());
+            }
+        }
+    }
+
+    #[test]
+    fn accessible_text_geometry_matches_aligned_drawing() {
+        for (text, direction) in [
+            ("hello", Direction::LeftToRight),
+            ("\u{05d0}\u{05d1}\u{05d2}", Direction::RightToLeft),
+        ] {
+            for align in [TextAlign::Center, TextAlign::Right] {
+                let mut cx = Context::new();
+                cx.windows.insert(Entity::root(), Default::default());
+                let entity = Textbox::new(&mut cx, Signal::new(text.to_string()))
+                    .width(Pixels(200.0))
+                    .height(Pixels(50.0))
+                    .padding_left(Pixels(10.0))
+                    .text_align(align)
+                    .direction(direction)
+                    .entity();
+                crate::systems::binding_system(&mut cx);
+                let mut backend = crate::backend::BackendContext::new(cx);
+                backend.set_window_size(Entity::root(), 300.0, 100.0);
+                backend.process_style_updates();
+                backend.process_visual_updates();
+                EventManager::new().flush_events(&mut backend.0, |_| {});
+
+                let shaped = backend.0.text_context.text_shaped.get(entity).unwrap();
+                let line = shaped.pre_shaped.parley_layout.lines().next().unwrap();
+                let metrics = *line.metrics();
+                let bounds = backend.0.cache.get_bounds(entity);
+                let (origin_x, origin_y) =
+                    crate::systems::text::text_origin(&backend.0.style, entity, bounds, shaped.height());
+                let offset = crate::text::shaped_text::compute_line_x_offset(
+                    shaped.pre_shaped.text_align,
+                    metrics.advance,
+                    bounds.w - 10.0,
+                );
+                let mut driver = backend.0.text_context.editor_driver(entity).unwrap();
+                let layout = driver.layout();
+                let anchor = ParleyCursor::from_byte_index(layout, 0, ParleyAffinity::Downstream);
+                let focus = ParleyCursor::from_byte_index(
+                    layout,
+                    text.chars().next().unwrap().len_utf8(),
+                    ParleyAffinity::Upstream,
+                );
+                let mut first_rect = None;
+                ParleySelection::new(anchor, focus).geometry_with(layout, |rect, _| first_rect = Some(rect));
+                let first_rect = first_rect.unwrap();
+                drop(driver);
+
+                let update = crate::systems::initial_accessibility_system(&mut backend.0);
+                let node = update.nodes.iter().find(|(_, node)| node.role() == Role::TextRun)
+                    .map(|(_, node)| node).unwrap();
+                let accessible_bounds = node.bounds().unwrap();
+                assert!((accessible_bounds.x0 as f32 - origin_x - offset).abs() < 0.01);
+                assert!((accessible_bounds.y0 as f32 - origin_y - metrics.content_block_min_coord).abs() < 0.01);
+                let position = node.character_positions().unwrap()[0] as f64;
+                let width = node.character_widths().unwrap()[0] as f64;
+                let actual_x = if direction == Direction::RightToLeft {
+                    accessible_bounds.x1 - position - width
+                } else {
+                    accessible_bounds.x0 + position
+                };
+                assert!((actual_x - (origin_x as f64 + first_rect.x0)).abs() < 0.1);
+            }
+        }
+    }
+
+    #[test]
+    fn editor_rebuilds_after_style_change_without_geometry_change() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        cx.add_stylesheet(".large { font-size: 32px; }").unwrap();
+        let large = Signal::new(false);
+        let entity = Textbox::new(&mut cx, Signal::new("text".to_string()))
+            .width(Pixels(200.0))
+            .height(Pixels(40.0))
+            .toggle_class("large", large)
+            .entity();
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        assert!(cx.style.text.is_empty());
+        crate::systems::text_system(&mut cx);
+        EventManager::new().flush_events(&mut cx, |_| {});
+
+        large.set(true);
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        crate::systems::text_system(&mut cx);
+        EventManager::new().flush_events(&mut cx, |_| {});
+
+        let mut driver = cx.text_context.editor_driver(entity).unwrap();
+        let layout = driver.layout();
+        let run = layout.lines().next().unwrap().runs().next().unwrap();
+        assert_eq!(run.font_size(), 32.0);
+        drop(driver);
+        let shaped = cx.text_context.text_shaped.get(entity).unwrap();
+        assert_eq!(
+            shaped.pre_shaped.parley_layout.lines().next().unwrap().runs().next().unwrap().font_size(),
+            32.0
+        );
+    }
+
+    #[test]
+    fn editor_updates_base_direction_after_style_change() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        cx.add_stylesheet(".rtl { direction: rtl; }").unwrap();
+        let rtl = Signal::new(false);
+        let entity = Textbox::new(&mut cx, Signal::new("ABC \u{05d0}\u{05d1}".to_string()))
+            .toggle_class("rtl", rtl)
+            .entity();
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        crate::systems::text_system(&mut cx);
+        EventManager::new().flush_events(&mut cx, |_| {});
+        assert!(!cx.text_context.editor_driver(entity).unwrap().layout().is_rtl());
+
+        rtl.set(true);
+        crate::systems::binding_system(&mut cx);
+        crate::systems::style_system(&mut cx);
+        crate::systems::text_system(&mut cx);
+        EventManager::new().flush_events(&mut cx, |_| {});
+        assert!(cx.text_context.editor_driver(entity).unwrap().layout().is_rtl());
+        assert!(cx.text_context.text_shaped.get(entity).unwrap().pre_shaped.parley_layout.is_rtl());
+    }
+
+    #[test]
+    fn editor_only_alignment_changes_rebuild_text() {
+        for inline in [false, true] {
+            let mut cx = Context::new();
+            cx.windows.insert(Entity::root(), Default::default());
+            cx.add_stylesheet(".right { alignment: right; }").unwrap();
+            let right = Signal::new(false);
+            let alignment = Signal::new(Alignment::Left);
+            let textbox = Textbox::new(&mut cx, Signal::new("text".to_string()))
+                .width(Pixels(200.0))
+                .height(Pixels(40.0));
+            let entity = if inline {
+                textbox.alignment(alignment).entity()
+            } else {
+                textbox.toggle_class("right", right).entity()
+            };
+            crate::systems::binding_system(&mut cx);
+            let mut backend = crate::backend::BackendContext::new(cx);
+            backend.set_window_size(Entity::root(), 300.0, 150.0);
+            backend.process_style_updates();
+            backend.process_visual_updates();
+            EventManager::new().flush_events(&mut backend.0, |_| {});
+            assert!(backend.0.style.text.is_empty());
+            let mut driver = backend.0.text_context.editor_driver(entity).unwrap();
+            assert!(driver.layout().lines().next().unwrap().metrics().offset.abs() < 0.01);
+            drop(driver);
+
+            if inline {
+                alignment.set(Alignment::Right);
+            } else {
+                right.set(true);
+            }
+            crate::systems::binding_system(&mut backend.0);
+            backend.process_style_updates();
+            backend.process_visual_updates();
+            EventManager::new().flush_events(&mut backend.0, |_| {});
+            let mut driver = backend.0.text_context.editor_driver(entity).unwrap();
+            assert!(driver.layout().lines().next().unwrap().metrics().offset > 100.0);
+        }
+    }
+
+    #[test]
+    fn padding_change_rewraps_editor_without_bounds_change() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        let padding = Signal::new(Units::Pixels(0.0));
+        let entity = Textbox::new_multiline(
+            &mut cx,
+            Signal::new("one two three four five six seven eight".to_string()),
+            true,
+        )
+        .width(Pixels(200.0))
+        .height(Pixels(100.0))
+        .padding_left(padding)
+        .entity();
+        crate::systems::binding_system(&mut cx);
+        let mut backend = crate::backend::BackendContext::new(cx);
+        backend.set_window_size(Entity::root(), 300.0, 150.0);
+        backend.process_style_updates();
+        backend.process_visual_updates();
+        let bounds = backend.0.cache.get_bounds(entity);
+        let before = {
+            let mut driver = backend.0.text_context.editor_driver(entity).unwrap();
+            driver.layout().lines().map(|line| line.text_range()).collect::<Vec<_>>()
+        };
+
+        padding.set(Units::Pixels(90.0));
+        crate::systems::binding_system(&mut backend.0);
+        backend.process_style_updates();
+        backend.process_visual_updates();
+        assert_eq!(backend.0.cache.get_bounds(entity), bounds);
+        let after = {
+            let mut driver = backend.0.text_context.editor_driver(entity).unwrap();
+            driver.layout().lines().map(|line| line.text_range()).collect::<Vec<_>>()
+        };
+        assert_ne!(before, after);
+        let shaped = backend.0.text_context.text_shaped.get(entity).unwrap();
+        let painted: Vec<_> = shaped.pre_shaped.parley_layout.lines()
+            .map(|line| line.text_range())
+            .collect();
+        assert_eq!(after, painted);
+    }
+
+    #[test]
+    fn long_word_textbox_drawing_keeps_editor_line_breaks_after_layout() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        let value = Signal::new("supercalifragilisticexpialidocious short next".to_string());
+        let entity = Textbox::new_multiline(
+            &mut cx,
+            value,
+            true,
+        )
+        .width(Pixels(55.0))
+        .height(Pixels(120.0))
+        .entity();
+        crate::systems::binding_system(&mut cx);
+        let mut backend = crate::backend::BackendContext::new(cx);
+        backend.set_window_size(Entity::root(), 300.0, 150.0);
+        backend.process_style_updates();
+        backend.process_visual_updates();
+        EventManager::new().flush_events(&mut backend.0, |_| {});
+        backend.0.style.needs_relayout(entity);
+        backend.process_visual_updates();
+
+        let mut driver = backend.0.text_context.editor_driver(entity).unwrap();
+        let expected = driver.layout().lines().map(|line| line.text_range()).collect::<Vec<_>>();
+        drop(driver);
+        let shaped = backend.0.text_context.text_shaped.get(entity).unwrap();
+        assert!(shaped.min_intrinsic_width() > 55.0);
+        assert!(expected.len() > 1);
+        let actual = shaped.pre_shaped.parley_layout.lines()
+            .map(|line| line.text_range())
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+
+        value.set("anotherlongunbreakableword short next words".to_string());
+        crate::systems::binding_system(&mut backend.0);
+        let mut driver = backend.0.text_context.editor_driver(entity).unwrap();
+        let expected = driver.layout().lines().map(|line| line.text_range()).collect::<Vec<_>>();
+        drop(driver);
+        let shaped = backend.0.text_context.text_shaped.get(entity).unwrap();
+        let actual = shaped.pre_shaped.parley_layout.lines()
+            .map(|line| line.text_range())
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn textbox_overflow_is_restored_after_editing() {
+        for wrapped in [false, true] {
+            let mut cx = Context::new();
+            cx.windows.insert(Entity::root(), Default::default());
+            let value = Signal::new("one two three four five six seven".to_string());
+            let textbox = if wrapped {
+                Textbox::new_multiline(&mut cx, value, true)
+            } else {
+                Textbox::new(&mut cx, value)
+            };
+            let textbox = textbox.width(Pixels(70.0)).height(Pixels(40.0))
+                .read_only(!wrapped)
+                .text_overflow(TextOverflow::Ellipsis);
+            let entity = if wrapped { textbox.line_clamp(LineClamp(1)) } else { textbox }.entity();
+            crate::systems::binding_system(&mut cx);
+            let mut backend = crate::backend::BackendContext::new(cx);
+            backend.set_window_size(Entity::root(), 200.0, 100.0);
+            backend.process_style_updates();
+            backend.process_visual_updates();
+            let shaped = backend.0.text_context.text_shaped.get(entity).unwrap();
+            assert!(shaped.line_ellipsis[0].is_some());
+            assert_eq!(shaped.line_count(), 1);
+
+            backend.0.emit_to(entity, TextEvent::StartEdit);
+            EventManager::new().flush_events(&mut backend.0, |_| {});
+            let shaped = backend.0.text_context.text_shaped.get(entity).unwrap();
+            assert!(shaped.pre_shaped.ellipsis_layout.is_none());
+            assert_eq!(shaped.pre_shaped.max_lines, None);
+
+            backend.0.emit_to(entity, TextEvent::EndEdit);
+            EventManager::new().flush_events(&mut backend.0, |_| {});
+            let shaped = backend.0.text_context.text_shaped.get(entity).unwrap();
+            assert!(shaped.line_ellipsis[0].is_some());
+            assert_eq!(shaped.line_count(), 1);
+        }
+    }
+
+    #[test]
+    fn textbox_ellipsis_tracks_stylesheet_changes() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        cx.add_stylesheet(".ellipsis { text-overflow: ellipsis; }").unwrap();
+        let ellipsis = Signal::new(false);
+        let entity = Textbox::new(&mut cx, Signal::new("one two three four five".to_string()))
+            .width(Pixels(70.0))
+            .height(Pixels(40.0))
+            .toggle_class("ellipsis", ellipsis)
+            .entity();
+        crate::systems::binding_system(&mut cx);
+        let mut backend = crate::backend::BackendContext::new(cx);
+        backend.set_window_size(Entity::root(), 200.0, 100.0);
+        backend.process_style_updates();
+        backend.process_visual_updates();
+        assert!(backend.0.text_context.text_shaped.get(entity).unwrap().line_ellipsis[0].is_none());
+
+        ellipsis.set(true);
+        crate::systems::binding_system(&mut backend.0);
+        backend.process_style_updates();
+        backend.process_visual_updates();
+        EventManager::new().flush_events(&mut backend.0, |_| {});
+        backend.process_visual_updates();
+        assert!(backend.0.text_context.text_shaped.get(entity).unwrap().line_ellipsis[0].is_some());
+
+        backend.0.emit_to(entity, TextEvent::StartEdit);
+        EventManager::new().flush_events(&mut backend.0, |_| {});
+        backend.0.emit_to(entity, TextEvent::EndEdit);
+        EventManager::new().flush_events(&mut backend.0, |_| {});
+        let shaped = backend.0.text_context.text_shaped.get(entity).unwrap();
+        let textbox = backend.0.views.get(&entity).unwrap()
+            .downcast_ref::<Textbox<Signal<String>, String>>().unwrap();
+        assert!(shaped.line_ellipsis[0].is_some(), "edit={}, overflow={:?}, has_marker={}",
+            textbox.edit, backend.0.style.text_overflow.get(entity), shaped.pre_shaped.ellipsis_layout.is_some());
+    }
+
+    #[test]
+    fn caret_movement_reuses_cached_line_blobs() {
+        let mut cx = Context::new();
+        cx.windows.insert(Entity::root(), Default::default());
+        let entity = Textbox::new_multiline(
+            &mut cx,
+            Signal::new("first line\nsecond line".to_string()),
+            true,
+        )
+        .entity();
+        crate::systems::binding_system(&mut cx);
+        cx.emit_to(entity, TextEvent::StartEdit);
+        EventManager::new().flush_events(&mut cx, |_| {});
+        cx.text_context.editor_driver(entity).unwrap().select_byte_range(0, 0);
+        let blob_ids = |cx: &Context| {
+            cx.text_context
+                .text_shaped
+                .get(entity)
+                .unwrap()
+                .line_runs
+                .iter()
+                .flatten()
+                .map(|run| run.blob.unique_id())
+                .collect::<Vec<_>>()
+        };
+        let before = blob_ids(&cx);
+        assert!(before.len() >= 2);
+        cx.emit_to(entity, TextEvent::MoveCursor(TextMovement::Right, false));
+        EventManager::new().flush_events(&mut cx, |_| {});
+        assert_eq!(
+            cx.text_context.plain_editors.get(entity).unwrap().raw_selection().focus().index(),
+            1
+        );
+        assert_eq!(blob_ids(&cx), before);
+    }
 }
 
 impl<R, T> View for Textbox<R, T>
@@ -1188,8 +2178,13 @@ where
         }
 
         let node_id = node.node_id();
+        let entity = cx.current;
 
-        let selection = self.selection;
+        let Some(editor) = cx.text_context.plain_editors.get(entity) else { return };
+        let (selection_anchor, selection_active) = {
+            let sel = editor.raw_selection();
+            (sel.anchor().index(), sel.focus().index())
+        };
 
         let mut selection_active_line = None;
         let mut selection_anchor_line = None;
@@ -1197,17 +2192,15 @@ where
         let mut selection_anchor_cursor = 0;
         let mut first_line_node_id = None;
 
-        let text = if self.show_placeholder.get() {
-            ""
-        } else {
-            cx.style.text.get(cx.current).map(|t| t.as_str()).unwrap_or("")
-        };
+        let text =
+            if self.show_placeholder.get() { String::new() } else { editor.raw_text().to_string() };
+        let text = text.as_str();
         // build_paragraph() appends a zero-width space (\u{200B}, 3 UTF-8 bytes)
         // to every paragraph, so skia's line metrics include indices beyond the
         // actual text. We use text.len() as the upper bound for all slicing.
         let text_len = text.len();
 
-        if let Some(paragraph) = cx.text_context.text_paragraphs.get(cx.current) {
+        if cx.text_context.text_shaped.get(cx.current).is_some() {
             let text_direction = if resolved_text_direction(cx.style, cx.current)
                 == crate::style::Direction::RightToLeft
             {
@@ -1216,109 +2209,177 @@ where
                 TextDirection::LeftToRight
             };
 
-            let line_metrics = paragraph.get_line_metrics();
-            for line in line_metrics.iter() {
-                // Skip lines that start beyond the actual text (i.e., the ZWS-only line)
-                if line.start_index >= text_len && text_len > 0 {
+            let Some(shaped) = cx.text_context.text_shaped.get(cx.current) else {
+                return;
+            };
+            let parley_layout = &shaped.pre_shaped.parley_layout;
+            let bounds = cx.bounds();
+            let (origin_x, origin_y) =
+                crate::systems::text::text_origin(cx.style, entity, bounds, shaped.height());
+            let padding = |units: Option<&Units>| match units {
+                Some(Units::Pixels(value)) => cx.style.logical_to_physical(*value),
+                _ => 0.0,
+            };
+            let content_width = (bounds.width()
+                - padding(cx.style.padding_left.get(entity))
+                - padding(cx.style.padding_right.get(entity)))
+                .max(0.0);
+
+            for (line_number, parley_line) in parley_layout.lines().enumerate() {
+                let line_range = parley_line.text_range();
+                let line_start = line_range.start.min(text_len);
+                let line_end_including_newline = line_range.end.min(text_len);
+                if line_start >= text_len && text_len > 0 {
                     continue;
                 }
 
-                // We need a child node per line
-                let mut line_node = AccessNode::new_from_parent(node_id, line.line_number);
+                let break_reason = parley_line.break_reason();
+                let line_metrics = parley_line.metrics();
+                let line_x = if let Some(ellipsis) =
+                    shaped.line_ellipsis.get(line_number).and_then(Option::as_ref)
+                {
+                    ellipsis.text_x
+                } else if shaped.pre_shaped.text_align == TextAlign::Justify {
+                    line_metrics.offset
+                } else {
+                    crate::text::shaped_text::compute_line_x_offset(
+                        shaped.pre_shaped.text_align,
+                        line_metrics.advance,
+                        content_width,
+                    )
+                };
+
+                let line_slice_full =
+                    text.get(line_start..line_end_including_newline).unwrap_or("");
+                let mut newline_len = 0;
+                if matches!(break_reason, BreakReason::Explicit) {
+                    for run in parley_line.runs() {
+                        for cluster in run.clusters() {
+                            let range = cluster.text_range();
+                            if cluster.is_hard_line_break() && range.end == line_end_including_newline {
+                                newline_len = range.len();
+                            }
+                        }
+                    }
+                }
+                let glyph_end = line_start + line_slice_full.len() - newline_len;
+
+                let mut line_node = AccessNode::new_from_parent(node_id, line_number);
                 line_node.set_role(Role::TextRun);
                 line_node.set_text_direction(text_direction);
                 line_node.set_bounds(BoundingBox {
-                    x: line.left as f32,
-                    y: (line.baseline - line.ascent) as f32,
-                    w: line.width as f32,
-                    h: line.height as f32,
+                    x: origin_x + line_x,
+                    y: origin_y + line_metrics.content_block_min_coord,
+                    w: line_metrics.advance,
+                    h: line_metrics.line_height,
                 });
 
-                // Only iterate over glyphs within the actual text range
-                let glyph_end = line.end_index.min(text_len);
-                if line.start_index > glyph_end {
+                if line_start > glyph_end {
                     continue;
                 }
-                let estimated_chars = glyph_end.saturating_sub(line.start_index);
+                let line_slice = text.get(line_start..glyph_end).unwrap_or("");
+                let estimated_chars = line_slice.graphemes(true).count();
                 let mut character_lengths: Vec<u8> = Vec::with_capacity(estimated_chars);
                 let mut character_positions: Vec<f32> = Vec::with_capacity(estimated_chars);
                 let mut character_widths: Vec<f32> = Vec::with_capacity(estimated_chars);
-                let mut glyph_pos = line.start_index;
-
-                while glyph_pos < glyph_end {
-                    if let Some(cluster_info) = paragraph.get_glyph_cluster_at(glyph_pos) {
-                        let length = cluster_info.text_range.end - cluster_info.text_range.start;
-                        if length == 0 {
-                            break;
-                        }
-
-                        character_lengths.push(length as u8);
-                        character_positions.push(cluster_info.bounds.left());
-                        character_widths.push(cluster_info.bounds.width());
-
-                        glyph_pos += length;
-                    } else {
-                        break;
+                for (rel_start, grapheme) in line_slice.grapheme_indices(true) {
+                    let start = line_start + rel_start;
+                    let end = (start + grapheme.len()).min(glyph_end);
+                    if end <= start {
+                        continue;
                     }
+
+                    let anchor = ParleyCursor::from_byte_index(
+                        parley_layout,
+                        start,
+                        ParleyAffinity::Downstream,
+                    );
+                    let focus =
+                        ParleyCursor::from_byte_index(parley_layout, end, ParleyAffinity::Upstream);
+                    let sel = ParleySelection::new(anchor, focus);
+
+                    let mut geometry = None;
+                    sel.geometry_with(parley_layout, |bbox, line_idx| {
+                        if geometry.is_none() && line_idx == line_number {
+                            geometry = Some(bbox);
+                        }
+                    });
+
+                    let (pos_x, width) = if let Some(bbox) = geometry {
+                        let width = (bbox.x1 - bbox.x0) as f32;
+                        let position = if text_direction == TextDirection::RightToLeft {
+                            line_metrics.offset + line_metrics.advance - bbox.x1 as f32
+                        } else {
+                            bbox.x0 as f32 - line_metrics.offset
+                        };
+                        (position, width)
+                    } else {
+                        // No geometry can happen for zero-width graphemes.
+                        (0.0, 0.0)
+                    };
+
+                    character_lengths.push((end - start) as u8);
+                    character_positions.push(pos_x);
+                    character_widths.push(width.max(0.0));
                 }
 
-                // Include the newline character for hard breaks, as AccessKit needs it
-                let mut line_end = if line.hard_break {
-                    line.end_including_newline.min(text_len)
+                let mut line_end = if matches!(break_reason, BreakReason::Explicit) {
+                    line_end_including_newline
                 } else {
                     glyph_end
                 };
-                if line_end < line.start_index {
-                    line_end = line.start_index;
+                if line_end < line_start {
+                    line_end = line_start;
                 }
-                let line_text = text.get(line.start_index..line_end).unwrap_or("").to_owned();
+                let line_text = text.get(line_start..line_end).unwrap_or("").to_owned();
 
-                if line.hard_break && line.end_including_newline <= text_len {
-                    character_lengths.push(1);
-                    character_positions.push(line.width as f32);
+                if newline_len != 0 {
+                    character_lengths.push(newline_len as u8);
+                    character_positions.push(line_metrics.advance);
                     character_widths.push(0.0);
                 }
 
                 let mut word_starts = Vec::new();
-                let mut previous_is_alphanumeric = text
-                    .get(..line.start_index)
-                    .and_then(|prefix| prefix.graphemes(true).next_back())
-                    .and_then(|grapheme| grapheme.chars().next())
-                    .is_some_and(|ch| ch.is_alphanumeric());
+                let mut last_word_start = None;
+                for run in parley_line.runs() {
+                    for cluster in run.clusters() {
+                        if !cluster.is_word_boundary() {
+                            continue;
+                        }
 
-                for (character_index, grapheme) in line_text.graphemes(true).enumerate() {
-                    let current_is_alphanumeric =
-                        grapheme.chars().next().is_some_and(|ch| ch.is_alphanumeric());
+                        let cluster_start = cluster.text_range().start;
+                        if cluster_start < line_start || cluster_start >= line_end {
+                            continue;
+                        }
 
-                    if current_is_alphanumeric
-                        && !previous_is_alphanumeric
-                        && let Ok(character_index) = u8::try_from(character_index)
-                    {
-                        word_starts.push(character_index);
+                        let rel_byte = cluster_start - line_start;
+                        let char_index = byte_offset_to_char_index(&character_lengths, rel_byte);
+                        if let Ok(char_index_u8) = u8::try_from(char_index)
+                            && last_word_start != Some(char_index_u8)
+                        {
+                            word_starts.push(char_index_u8);
+                            last_word_start = Some(char_index_u8);
+                        }
                     }
-
-                    previous_is_alphanumeric = current_is_alphanumeric;
                 }
 
                 if first_line_node_id.is_none() {
                     first_line_node_id = Some(line_node.node_id());
                 }
 
-                // Check if this line contains the selection active (focus) position
-                if selection.active >= line.start_index && selection.active <= line_end {
+                if selection_active >= line_start && selection_active <= line_end {
                     selection_active_line = Some(line_node.node_id());
                     selection_active_cursor = byte_offset_to_char_index(
                         &character_lengths,
-                        selection.active - line.start_index,
+                        selection_active - line_start,
                     );
                 }
 
-                // Check if this line contains the selection anchor position
-                if selection.anchor >= line.start_index && selection.anchor <= line_end {
+                if selection_anchor >= line_start && selection_anchor <= line_end {
                     selection_anchor_line = Some(line_node.node_id());
                     selection_anchor_cursor = byte_offset_to_char_index(
                         &character_lengths,
-                        selection.anchor - line.start_index,
+                        selection_anchor - line_start,
                     );
                 }
 
@@ -1327,7 +2388,6 @@ where
                 line_node.set_character_positions(character_positions.into_boxed_slice());
                 line_node.set_character_widths(character_widths.into_boxed_slice());
                 line_node.set_word_starts(word_starts.into_boxed_slice());
-
                 node.add_child(line_node);
             }
         }
@@ -1393,6 +2453,10 @@ where
 
             WindowEvent::FocusOut => {
                 cx.emit(TextEvent::EndEdit);
+            }
+
+            WindowEvent::GeometryChanged(_) => {
+                self.sync_editor_layout(cx, true);
             }
 
             WindowEvent::MouseDoubleClick(MouseButton::Left) => {
@@ -1482,17 +2546,17 @@ where
                     // Other platforms: Ctrl for word movement.
                     #[cfg(target_os = "macos")]
                     let movement = if cx.modifiers.logo() {
-                        Movement::LineStart
+                        TextMovement::LineStart
                     } else if cx.modifiers.alt() {
-                        Movement::Word(Direction::Left)
+                        TextMovement::WordLeft
                     } else {
-                        Movement::Grapheme(Direction::Left)
+                        TextMovement::Left
                     };
                     #[cfg(not(target_os = "macos"))]
                     let movement = if cx.modifiers.ctrl() {
-                        Movement::Word(Direction::Left)
+                        TextMovement::WordLeft
                     } else {
-                        Movement::Grapheme(Direction::Left)
+                        TextMovement::Left
                     };
 
                     cx.emit(TextEvent::MoveCursor(movement, cx.modifiers.shift()));
@@ -1503,17 +2567,17 @@ where
 
                     #[cfg(target_os = "macos")]
                     let movement = if cx.modifiers.logo() {
-                        Movement::LineEnd
+                        TextMovement::LineEnd
                     } else if cx.modifiers.alt() {
-                        Movement::Word(Direction::Right)
+                        TextMovement::WordRight
                     } else {
-                        Movement::Grapheme(Direction::Right)
+                        TextMovement::Right
                     };
                     #[cfg(not(target_os = "macos"))]
                     let movement = if cx.modifiers.ctrl() {
-                        Movement::Word(Direction::Right)
+                        TextMovement::WordRight
                     } else {
-                        Movement::Grapheme(Direction::Right)
+                        TextMovement::Right
                     };
 
                     cx.emit(TextEvent::MoveCursor(movement, cx.modifiers.shift()));
@@ -1522,20 +2586,14 @@ where
                 Code::ArrowUp => {
                     self.reset_caret_timer(cx);
                     if self.kind != TextboxKind::SingleLine {
-                        cx.emit(TextEvent::MoveCursor(
-                            Movement::Vertical(VerticalMovement::LineUp),
-                            cx.modifiers.shift(),
-                        ));
+                        cx.emit(TextEvent::MoveCursor(TextMovement::Up, cx.modifiers.shift()));
                     }
                 }
 
                 Code::ArrowDown => {
                     self.reset_caret_timer(cx);
                     if self.kind != TextboxKind::SingleLine {
-                        cx.emit(TextEvent::MoveCursor(
-                            Movement::Vertical(VerticalMovement::LineDown),
-                            cx.modifiers.shift(),
-                        ));
+                        cx.emit(TextEvent::MoveCursor(TextMovement::Down, cx.modifiers.shift()));
                     }
                 }
 
@@ -1546,18 +2604,18 @@ where
                         let movement = if cx.modifiers.logo() {
                             // Cmd+Backspace deletes from caret to the visual
                             // line start on macOS, matching Cmd+Left cursor
-                            // movement (which uses `Movement::LineStart`).
-                            Movement::LineStart
+                            // movement (which uses `TextMovement::LineStart`).
+                            DeleteMovement::BackwardToLineStart
                         } else if cx.modifiers.alt() {
-                            Movement::Word(Direction::Upstream)
+                            DeleteMovement::BackwardWord
                         } else {
-                            Movement::Grapheme(Direction::Upstream)
+                            DeleteMovement::BackwardGrapheme
                         };
                         #[cfg(not(target_os = "macos"))]
                         let movement = if cx.modifiers.ctrl() {
-                            Movement::Word(Direction::Upstream)
+                            DeleteMovement::BackwardWord
                         } else {
-                            Movement::Grapheme(Direction::Upstream)
+                            DeleteMovement::BackwardGrapheme
                         };
 
                         cx.emit(TextEvent::DeleteText(movement));
@@ -1569,15 +2627,15 @@ where
                     if !cx.is_read_only() {
                         #[cfg(target_os = "macos")]
                         let movement = if cx.modifiers.alt() {
-                            Movement::Word(Direction::Downstream)
+                            DeleteMovement::ForwardWord
                         } else {
-                            Movement::Grapheme(Direction::Downstream)
+                            DeleteMovement::ForwardGrapheme
                         };
                         #[cfg(not(target_os = "macos"))]
                         let movement = if cx.modifiers.ctrl() {
-                            Movement::Word(Direction::Downstream)
+                            DeleteMovement::ForwardWord
                         } else {
-                            Movement::Grapheme(Direction::Downstream)
+                            DeleteMovement::ForwardGrapheme
                         };
 
                         cx.emit(TextEvent::DeleteText(movement));
@@ -1594,29 +2652,12 @@ where
 
                 Code::Home => {
                     self.reset_caret_timer(cx);
-                    cx.emit(TextEvent::MoveCursor(Movement::LineStart, cx.modifiers.shift()));
+                    cx.emit(TextEvent::MoveCursor(TextMovement::LineStart, cx.modifiers.shift()));
                 }
 
                 Code::End => {
                     self.reset_caret_timer(cx);
-                    cx.emit(TextEvent::MoveCursor(Movement::LineEnd, cx.modifiers.shift()));
-                }
-
-                Code::PageUp | Code::PageDown => {
-                    self.reset_caret_timer(cx);
-                    let direction = if *code == Code::PageUp {
-                        Direction::Upstream
-                    } else {
-                        Direction::Downstream
-                    };
-                    cx.emit(TextEvent::MoveCursor(
-                        if cx.modifiers.ctrl() {
-                            Movement::Body(direction)
-                        } else {
-                            Movement::Page(direction)
-                        },
-                        cx.modifiers.shift(),
-                    ));
+                    cx.emit(TextEvent::MoveCursor(TextMovement::LineEnd, cx.modifiers.shift()));
                 }
 
                 Code::KeyA => {
@@ -1678,10 +2719,20 @@ where
             _ => {}
         });
 
+        event.map(|_: &TextboxStyleChanged, _| self.sync_editor_layout(cx, true));
+        event.map(|_: &TextboxContentWidthChanged, _| self.sync_editor_layout(cx, false));
+
         // Textbox Events
         event.map(|text_event, _| match text_event {
             TextEvent::InsertText(text) => {
-                if self.preedit_backup.is_some() {
+                let entity = cx.current;
+                if cx
+                    .text_context
+                    .plain_editors
+                    .get(entity)
+                    .map(|e| e.is_composing())
+                    .unwrap_or(false)
+                {
                     return;
                 }
 
@@ -1715,8 +2766,6 @@ where
 
             TextEvent::Clear => {
                 self.reset_text(cx);
-                // self.scroll(cx, 0.0, 0.0); // ensure_visible
-                cx.needs_relayout();
                 cx.needs_redraw();
             }
 
@@ -1737,7 +2786,14 @@ where
             }
 
             TextEvent::MoveCursor(movement, selection) => {
-                if self.edit && !self.show_placeholder.get() && self.preedit_backup.is_none() {
+                let entity = cx.current;
+                let is_composing = cx
+                    .text_context
+                    .plain_editors
+                    .get(entity)
+                    .map(|e| e.is_composing())
+                    .unwrap_or(false);
+                if self.edit && !self.show_placeholder.get() && !is_composing {
                     self.move_cursor(cx, *movement, *selection);
                 }
             }
@@ -1756,19 +2812,36 @@ where
                     self.reset_caret_timer(cx);
                     self.reset_ime_position(cx);
 
-                    self.text_overflow = cx.style.text_overflow.get_inline(cx.current).copied();
-                    cx.style.text_overflow.remove(cx.current);
-
                     let text = self.value.get_value(cx);
                     let text = text.to_string_local(cx);
                     self.real_text = text.clone();
 
+                    let entity = cx.current;
+                    if let Some(editor) = cx.text_context.plain_editors.get_mut(entity) {
+                        apply_editor_style(entity, cx.style, cx.tree, editor);
+                    }
+
                     if text.is_empty() {
                         self.show_placeholder.set(true);
-                        self.selection = Selection::caret(0);
-                        cx.style.needs_access_update(cx.current);
                     } else {
                         self.show_placeholder.set(false);
+                    }
+
+                    let display = self.display_text_from_real();
+                    if let Some(editor) = cx.text_context.plain_editors.get_mut(entity) {
+                        if editor.raw_text() != display {
+                            editor.set_text(&display);
+                        }
+                    }
+
+                    self.sync_editor_layout(cx, true);
+
+                    if text.is_empty() {
+                        if let Some(mut driver) = cx.text_context.editor_driver(entity) {
+                            driver.move_to_text_start();
+                        }
+                        cx.style.needs_access_update(entity);
+                    } else {
                         self.select_all(cx);
                     }
 
@@ -1780,40 +2853,36 @@ where
                         cx.set_valid(true);
                     }
                 }
-
-                self.sync_display_text(cx);
             }
 
             TextEvent::EndEdit => {
-                self.deselect();
+                if cx.text_context.plain_editors.get(cx.current)
+                    .is_some_and(|editor| editor.is_composing())
+                {
+                    self.clear_preedit(cx);
+                }
                 self.edit = false;
+                self.last_generation.set(None);
                 cx.release();
                 cx.stop_timer(self.caret_timer);
 
                 let text = self.clone_text(cx);
                 self.show_placeholder.set(text.is_empty());
 
-                if let Some(text_overflow) = self.text_overflow {
-                    cx.style.text_overflow.insert(cx.current, text_overflow);
-                } else {
-                    cx.style.text_overflow.remove(cx.current);
-                }
-
-                self.select_all(cx);
-
                 if self.edited_since_focus {
                     cx.set_valid(self.is_text_valid(&text));
                 }
 
                 // Reset transform to 0,0
-                let mut transform = self.transform.borrow_mut();
-                *transform = (0.0, 0.0);
+                *self.transform.borrow_mut() = (0.0, 0.0);
 
-                // Reset cursor position
-                self.selection = Selection::caret(0);
-
-                self.sync_display_text(cx);
-                cx.style.needs_access_update(cx.current);
+                // Reset cursor position to the start of the text.
+                let entity = cx.current;
+                if let Some(mut driver) = cx.text_context.editor_driver(entity) {
+                    driver.move_to_text_start();
+                }
+                self.rebuild_shaped_cache(cx);
+                cx.style.needs_access_update(entity);
             }
 
             TextEvent::Blur => {
@@ -1834,21 +2903,15 @@ where
 
             TextEvent::SetMaskVisible(visible) => {
                 if self.mask_visible != *visible {
-                    let old_display = self.display_text_from_real();
                     self.mask_visible = *visible;
-                    let new_display = self.display_text_from_real();
-                    self.remap_selection_for_display_change(&old_display, &new_display);
-                    self.sync_display_text(cx);
+                    self.resync_display_text(cx);
                     cx.needs_redraw();
                 }
             }
 
             TextEvent::ToggleMaskVisible => {
-                let old_display = self.display_text_from_real();
                 self.mask_visible = !self.mask_visible;
-                let new_display = self.display_text_from_real();
-                self.remap_selection_for_display_change(&old_display, &new_display);
-                self.sync_display_text(cx);
+                self.resync_display_text(cx);
                 cx.needs_redraw();
             }
 
@@ -1921,7 +2984,7 @@ where
                     self.edited_since_focus = true;
                     self.edited_once = true;
                     cx.set_clipboard(selected_text).expect("Failed to add text to clipboard");
-                    self.delete_text(cx, Movement::Grapheme(Direction::Upstream));
+                    self.delete_text(cx, DeleteMovement::BackwardGrapheme);
 
                     let text = self.clone_text(cx);
 

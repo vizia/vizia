@@ -15,10 +15,129 @@ use crate::events::ViewHandler;
 use crate::prelude::*;
 use crate::resource::{ImageOrSvg, ResourceManager};
 use crate::systems::text_origin;
-use crate::text::TextContext;
+use crate::text::{TextContext, resolved_text_direction};
 use vizia_input::MouseState;
 
 use super::ModelData;
+use super::text_draw_helpers::compute_line_x_offset;
+
+fn draw_text_decoration(
+    canvas: &skia_safe::Canvas,
+    start: f32,
+    end: f32,
+    y: f32,
+    paint: &Paint,
+    style: TextDecorationStyle,
+    scale: f32,
+) {
+    let mut paint = paint.clone();
+    paint.set_style(PaintStyle::Stroke);
+    paint.set_stroke_width(scale);
+    match style {
+        TextDecorationStyle::Solid => {
+            canvas.draw_line((start, y), (end, y), &paint);
+        }
+        TextDecorationStyle::Double => {
+            canvas.draw_line((start, y - scale), (end, y - scale), &paint);
+            canvas.draw_line((start, y + scale), (end, y + scale), &paint);
+        }
+        TextDecorationStyle::Dotted | TextDecorationStyle::Dashed => {
+            if style == TextDecorationStyle::Dotted {
+                paint.set_path_effect(PathEffect::dash(&[0.0, 3.0 * scale], 0.0));
+                paint.set_stroke_cap(skia_safe::PaintCap::Round);
+            } else {
+                paint.set_path_effect(PathEffect::dash(&[4.0 * scale, 3.0 * scale], 0.0));
+            }
+            canvas.draw_line((start, y), (end, y), &paint);
+        }
+        TextDecorationStyle::Wavy => {
+            let mut path = PathBuilder::new();
+            path.move_to((start, y));
+            let width = (end - start).max(0.0);
+            let mut offset = 0.0;
+            let mut direction = 1.0;
+            while offset < width {
+                let next = (offset + 2.0 * scale).min(width);
+                if next == offset {
+                    break;
+                }
+                path.quad_to(
+                    (start + (offset + next) * 0.5, y + direction * 2.0 * scale),
+                    (start + next, y),
+                );
+                direction = -direction;
+                offset = next;
+            }
+            canvas.draw_path(&path.detach(), &paint);
+        }
+    };
+}
+
+#[cfg(test)]
+mod decoration_tests {
+    use super::*;
+
+    #[test]
+    fn decoration_styles_produce_distinct_strokes() {
+        let render = |style| {
+            let mut surface = skia_safe::surfaces::raster_n32_premul((64, 12)).unwrap();
+            let canvas = surface.canvas();
+            canvas.clear(skia_safe::Color::WHITE);
+            let mut paint = Paint::default();
+            paint.set_color(skia_safe::Color::BLACK);
+            draw_text_decoration(canvas, 4.0, 60.0, 6.0, &paint, style, 1.0);
+            let pixels = surface.peek_pixels().unwrap();
+            (0..12)
+                .flat_map(|y| (0..64).map(move |x| (x, y)))
+                .map(|point| pixels.get_color(point))
+                .collect::<Vec<_>>()
+        };
+        let styles = [
+            TextDecorationStyle::Solid,
+            TextDecorationStyle::Double,
+            TextDecorationStyle::Dotted,
+            TextDecorationStyle::Dashed,
+            TextDecorationStyle::Wavy,
+        ];
+        let images = styles.map(render);
+        for i in 0..images.len() {
+            for j in i + 1..images.len() {
+                assert_ne!(images[i], images[j], "{:?} and {:?}", styles[i], styles[j]);
+            }
+
+        }
+    }
+
+    #[test]
+    fn decoration_styles_scale_with_dpi() {
+        let render = |style, scale: i32| {
+            let mut surface = skia_safe::surfaces::raster_n32_premul((64 * scale, 24 * scale)).unwrap();
+            let canvas = surface.canvas();
+            canvas.clear(skia_safe::Color::WHITE);
+            let mut paint = Paint::default();
+            paint.set_color(skia_safe::Color::BLACK);
+            paint.set_anti_alias(true);
+            let s = scale as f32;
+            draw_text_decoration(canvas, 4.0 * s, 60.0 * s, 12.0 * s, &paint, style, s);
+            let pixels = surface.peek_pixels().unwrap();
+            (0..24 * scale)
+                .flat_map(|y| (0..64 * scale).map(move |x| (x, y)))
+                .map(|point| 255usize - pixels.get_color(point).r() as usize)
+                .sum::<usize>()
+        };
+        for style in [
+            TextDecorationStyle::Solid,
+            TextDecorationStyle::Double,
+            TextDecorationStyle::Dotted,
+            TextDecorationStyle::Dashed,
+            TextDecorationStyle::Wavy,
+        ] {
+            let one = render(style, 1);
+            let two = render(style, 2);
+            assert!(two >= one * 3 && two <= one * 7, "{style:?}: {one} -> {two}");
+        }
+    }
+}
 
 /// A context used when drawing a view.
 ///
@@ -2389,9 +2508,145 @@ impl DrawContext<'_> {
 
     /// Draw any text for the current view.
     pub fn draw_text(&mut self, canvas: &Canvas) {
-        if let Some(paragraph) = self.text_context.text_paragraphs.get(self.current) {
-            let origin = text_origin(self.style, self.current, self.bounds(), paragraph);
-            paragraph.paint(canvas, origin);
+        // ── New shaped-text path ──────────────────────────────────────────────
+        if let Some(shaped) = self.text_context.text_shaped.get(self.current) {
+            if shaped.line_count() == 0 {
+                return;
+            }
+
+            let bounds = self.bounds();
+            let mut padding_left = match self.padding_left() {
+                Units::Pixels(val) => val,
+                _ => 0.0,
+            };
+            let mut padding_right = match self.padding_right() {
+                Units::Pixels(val) => val,
+                _ => 0.0,
+            };
+            if resolved_text_direction(self.style, self.current) == Direction::RightToLeft {
+                std::mem::swap(&mut padding_left, &mut padding_right);
+            }
+
+            let (base_x, base_y) = text_origin(self.style, self.current, bounds, shaped.height());
+            let text_constraint_width = (bounds.width() - padding_left - padding_right).max(0.0);
+
+            for (range, paint) in &shaped.pre_shaped.backgrounds {
+                for text_box in shaped
+                    .get_rects_for_range_with_width(range.clone(), Some(text_constraint_width))
+                {
+                    canvas.draw_rect(text_box.rect.with_offset((base_x, base_y)), paint);
+                }
+            }
+
+            let layout = &shaped.pre_shaped.parley_layout;
+            let text_len = shaped.pre_shaped.text.len();
+            let visible_line_count = shaped.line_count();
+            for line_index in 0..visible_line_count {
+                let Some(line) = layout.get(line_index) else { continue };
+                let mut line_range = line.text_range();
+                line_range.start = line_range.start.min(text_len);
+                line_range.end = line_range.end.min(text_len);
+                if line_range.start >= line_range.end {
+                    continue;
+                }
+
+                let ellipsis = shaped.line_ellipsis.get(line_index).and_then(Option::as_ref);
+                let line_x_offset = if let Some(ellipsis) = ellipsis {
+                    ellipsis.text_x
+                } else if shaped.pre_shaped.text_align == TextAlign::Justify {
+                    line.metrics().offset
+                } else {
+                    compute_line_x_offset(
+                        shaped.pre_shaped.text_align,
+                        line.metrics().advance,
+                        text_constraint_width,
+                    )
+                };
+                let Some(line_runs) = shaped.line_runs.get(line_index) else { continue };
+                if let Some(ellipsis) = ellipsis {
+                    canvas.save();
+                    canvas.clip_rect(
+                        Rect::new(
+                            base_x + ellipsis.clip_start,
+                            -1.0e7,
+                            base_x + ellipsis.clip_end,
+                            1.0e7,
+                        ),
+                        ClipOp::Intersect,
+                        false,
+                    );
+                }
+                for run in line_runs {
+                    canvas.draw_text_blob(
+                        &run.blob,
+                        skia_safe::Point::new(base_x + line_x_offset + run.x_offset, base_y),
+                        &run.paint,
+                    );
+
+                    let x_start = base_x + line_x_offset + run.x_offset;
+                    let x_end = x_start + run.run_advance;
+                    for (flag, y) in [
+                        (TextDecorationLine::Underline, run.baseline_y + run.underline_offset),
+                        (TextDecorationLine::Overline, run.baseline_y + run.overline_offset),
+                        (TextDecorationLine::Strikethrough, run.baseline_y + run.strikethrough_offset),
+                    ] {
+                        if run.decoration_lines.contains(flag) {
+                            draw_text_decoration(
+                                canvas,
+                                x_start,
+                                x_end,
+                                base_y + y,
+                                &run.decoration_paint,
+                                run.decoration_style,
+                                self.scale_factor(),
+                            );
+                        }
+                    }
+                }
+                if let Some(ellipsis) = ellipsis {
+                    canvas.restore();
+                    canvas.save();
+                    canvas.clip_rect(
+                        Rect::new(base_x, -1.0e7, base_x + ellipsis.width, 1.0e7),
+                        ClipOp::Intersect,
+                        false,
+                    );
+                    let baseline_delta = line.metrics().baseline - shaped.ellipsis_baseline;
+                    for run in &shaped.ellipsis_runs {
+                        let x_start = base_x + ellipsis.marker_x + run.x_offset;
+                        canvas.draw_text_blob(
+                            &run.blob,
+                            skia_safe::Point::new(x_start, base_y + baseline_delta),
+                            &run.paint,
+                        );
+                        for (flag, y) in [
+                            (
+                                TextDecorationLine::Underline,
+                                run.baseline_y + baseline_delta + run.underline_offset,
+                            ),
+                            (TextDecorationLine::Overline, run.baseline_y + baseline_delta + run.overline_offset),
+                            (
+                                TextDecorationLine::Strikethrough,
+                                run.baseline_y + baseline_delta + run.strikethrough_offset,
+                            ),
+                        ] {
+                            if run.decoration_lines.contains(flag) {
+                                draw_text_decoration(
+                                    canvas,
+                                    x_start,
+                                    x_start + run.run_advance,
+                                    base_y + y,
+                                    &run.decoration_paint,
+                                    run.decoration_style,
+                                    self.scale_factor(),
+                                );
+                            }
+                        }
+                    }
+                    canvas.restore();
+                }
+            }
+            return;
         }
     }
 }

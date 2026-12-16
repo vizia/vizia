@@ -78,7 +78,7 @@ pub(crate) fn layout_system(cx: &mut Context) {
         // Padding can move a view's text without changing the view's own bounds, and only a change
         // of bounds marks the text for layout below.
         for entity in &cx.style.relayout {
-            if cx.style.text.contains(*entity) {
+            if cx.style.has_text(*entity) {
                 cx.style.text_layout.insert(*entity);
             }
         }
@@ -179,7 +179,12 @@ pub(crate) fn layout_system(cx: &mut Context) {
             if let Some(geo) = cx.cache.geo_changed.get(entity).copied() {
                 hover_geometry_affected |= hover_geometry_changed(entity, *cx.hovered, geo);
 
-                if !geo.is_empty() && cx.style.text.contains(entity) {
+                // Textbox glyph layout is driven by its editor rather than the label layout pass.
+                if !geo.is_empty()
+                    && cx.style.text.contains(entity)
+                    && !cx.text_context.plain_editors.contains(entity)
+                {
+
                     cx.style.needs_text_layout(entity);
                 }
 
@@ -204,6 +209,14 @@ pub(crate) fn layout_system(cx: &mut Context) {
 
                 if !geo.is_empty() {
                     let mut event = Event::new(WindowEvent::GeometryChanged(geo))
+                        .target(entity)
+                        .origin(entity)
+                        .propagate(Propagation::Direct);
+                    visit_entity(cx, entity, &mut event);
+                } else if cx.style.text_layout.contains(&entity)
+                    && cx.text_context.plain_editors.contains(entity)
+                {
+                    let mut event = Event::new(crate::views::TextboxContentWidthChanged)
                         .target(entity)
                         .origin(entity)
                         .propagate(Propagation::Direct);

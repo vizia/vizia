@@ -362,6 +362,7 @@ pub struct Style {
 
     // Text
     pub(crate) text: SparseSet<String>,
+    pub(crate) editor_text_direction: SparseSet<Direction>,
     pub(crate) text_wrap: StyleSet<bool>,
     pub(crate) text_overflow: StyleSet<TextOverflow>,
     pub(crate) letter_spacing: AnimatableVarSet<LetterSpacing>,
@@ -481,10 +482,30 @@ pub struct Style {
 }
 
 impl Style {
+    pub(crate) fn has_text(&self, entity: Entity) -> bool {
+        self.text.contains(entity) || self.editor_text_direction.contains(entity)
+    }
+
     pub(crate) fn set_text(&mut self, tree: &Tree<Entity>, entity: Entity, text: String) {
         let previous_direction = (self.direction.get(entity) == Some(&Direction::Auto))
             .then(|| crate::text::resolved_text_direction(self, entity));
         self.text.insert(entity, text);
+        if previous_direction.is_some_and(|direction| {
+            direction != crate::text::resolved_text_direction(self, entity)
+        }) {
+            self.needs_restyle_with_dependents(tree, entity);
+        }
+    }
+
+    pub(crate) fn set_editor_text_direction(
+        &mut self,
+        tree: &Tree<Entity>,
+        entity: Entity,
+        text: &str,
+    ) {
+        let previous_direction = (self.direction.get(entity) == Some(&Direction::Auto))
+            .then(|| crate::text::resolved_text_direction(self, entity));
+        self.editor_text_direction.insert(entity, crate::text::text_direction(text));
         if previous_direction.is_some_and(|direction| {
             direction != crate::text::resolved_text_direction(self, entity)
         }) {
@@ -3527,6 +3548,7 @@ impl Style {
 
         // Text and Font
         self.text.remove(entity);
+        self.editor_text_direction.remove(entity);
         self.text_wrap.remove(entity);
         self.text_overflow.remove(entity);
         self.letter_spacing.remove(entity);

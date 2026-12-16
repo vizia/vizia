@@ -11,11 +11,18 @@ pub(crate) fn resolved_text_direction(style: &Style, entity: Entity) -> crate::s
         Some(crate::style::Direction::LeftToRight) => crate::style::Direction::LeftToRight,
         Some(crate::style::Direction::RightToLeft) => crate::style::Direction::RightToLeft,
         Some(crate::style::Direction::Auto) => {
+            if let Some(direction) = style.editor_text_direction.get(entity) {
+                return *direction;
+            }
             let text = style.text.get(entity).map(String::as_str).unwrap_or_default();
-            first_strong_text_direction(text).unwrap_or(crate::style::Direction::LeftToRight)
+            text_direction(text)
         }
         None => crate::style::Direction::LeftToRight,
     }
+}
+
+pub(crate) fn text_direction(text: &str) -> crate::style::Direction {
+    first_strong_text_direction(text).unwrap_or(crate::style::Direction::LeftToRight)
 }
 
 fn first_strong_text_direction(text: &str) -> Option<crate::style::Direction> {

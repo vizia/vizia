@@ -1291,6 +1291,121 @@ mod tests {
     }
 
     #[test]
+    fn rich_span_background_is_drawn_under_aligned_text() {
+        let mut cx = Context::default();
+        cx.windows.insert(Entity::root(), Default::default());
+        cx.add_stylesheet("text-span { background-color: #0000ff; }").unwrap();
+        let span = std::cell::Cell::new(Entity::null());
+        Label::rich(&mut cx, "lead ", |cx| {
+            span.set(TextSpan::new(cx, "span", |_| {}).entity());
+        })
+        .width(Pixels(200.0))
+        .text_align(TextAlign::Center);
+        let mut backend = crate::backend::BackendContext::new(cx);
+        backend.set_window_size(Entity::root(), 220.0, 60.0);
+        backend.process_style_updates();
+        backend.process_visual_updates();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((220, 60)).unwrap();
+        let mut dirty = skia_safe::surfaces::raster_n32_premul((220, 60)).unwrap();
+        assert!(backend.draw(Entity::root(), &mut surface, &mut dirty));
+
+        let bounds = backend.0.cache.get_bounds(span.get());
+        let pixels = surface.peek_pixels().unwrap();
+        let mut blue = 0;
+        let mut non_blue = 0;
+        for y in bounds.y.ceil() as i32..bounds.bottom().floor() as i32 {
+            for x in bounds.x.ceil() as i32..bounds.right().floor() as i32 {
+                if pixels.get_color((x, y)) == skia_safe::Color::BLUE {
+                    blue += 1;
+                } else {
+                    non_blue += 1;
+                }
+            }
+        }
+        assert!(blue > 0, "span background is missing");
+        assert!(non_blue > 0, "span text is obscured by its background");
+    }
+
+    #[test]
+    fn ellipsis_marker_is_painted_within_label_width() {
+        let render = |hide_marker| {
+            let mut cx = Context::default();
+            cx.windows.insert(Entity::root(), Default::default());
+            let label = Label::new(&mut cx, "a long nonwrapping label")
+                .width(Pixels(60.0))
+                .height(Pixels(40.0))
+                .text_wrap(false)
+                .text_overflow(TextOverflow::Ellipsis)
+                .entity();
+            let mut backend = crate::backend::BackendContext::new(cx);
+            backend.set_window_size(Entity::root(), 150.0, 60.0);
+            backend.process_style_updates();
+            backend.process_visual_updates();
+            let bounds = backend.0.cache.get_bounds(label);
+            let shaped = backend.0.text_context.text_shaped.get_mut(label).unwrap();
+            assert!(shaped.line_ellipsis[0].is_some());
+            if hide_marker {
+                shaped.ellipsis_runs.clear();
+            }
+            let mut surface = skia_safe::surfaces::raster_n32_premul((150, 60)).unwrap();
+            let mut dirty = skia_safe::surfaces::raster_n32_premul((150, 60)).unwrap();
+            assert!(backend.draw(Entity::root(), &mut surface, &mut dirty));
+            let pixels = surface.peek_pixels().unwrap();
+            let pixels = (0..60 * 150)
+                .map(|i| pixels.get_color((i % 150, i / 150)))
+                .collect::<Vec<_>>();
+            (pixels, bounds)
+        };
+        let (with_marker, bounds) = render(false);
+        let (without_marker, _) = render(true);
+        let mut changed = 0;
+        for (index, (a, b)) in with_marker.iter().zip(&without_marker).enumerate() {
+            if a != b {
+                let x = (index % 150) as f32;
+                assert!(x >= bounds.x && x < bounds.right());
+                changed += 1;
+            }
+        }
+        assert!(changed > 0, "ellipsis marker was not painted");
+    }
+
+    #[test]
+    fn ellipsized_rich_runs_match_plain_text() {
+        let render = |rich| {
+            let mut cx = Context::default();
+            cx.windows.insert(Entity::root(), Default::default());
+            let label = if rich {
+                Label::rich(&mut cx, "a long ", |cx| {
+                    TextSpan::new(cx, "nonwrapping label", |_| {});
+                })
+            } else {
+                Label::new(&mut cx, "a long nonwrapping label")
+            };
+            let label = label
+                .width(Pixels(60.0))
+                .height(Pixels(40.0))
+                .text_wrap(false)
+                .text_overflow(TextOverflow::Ellipsis)
+                .entity();
+            let mut backend = crate::backend::BackendContext::new(cx);
+            backend.set_window_size(Entity::root(), 150.0, 60.0);
+            backend.process_style_updates();
+            backend.process_visual_updates();
+            let shaped = backend.0.text_context.text_shaped.get(label).unwrap();
+            assert!(shaped.line_ellipsis[0].is_some());
+            if rich {
+                assert!(shaped.line_runs[0].len() > 1);
+            }
+            let mut surface = skia_safe::surfaces::raster_n32_premul((150, 60)).unwrap();
+            let mut dirty = skia_safe::surfaces::raster_n32_premul((150, 60)).unwrap();
+            assert!(backend.draw(Entity::root(), &mut surface, &mut dirty));
+            let pixels = surface.peek_pixels().unwrap();
+            (0..60 * 150).map(|i| pixels.get_color((i % 150, i / 150))).collect::<Vec<_>>()
+        };
+        assert_eq!(render(true), render(false));
+    }
+
+    #[test]
     fn a_backdrop_filter_on_a_span_leaves_its_label_alone() {
         let paint = |css: &'static str| {
             let mut cx = Context::default();
