@@ -126,8 +126,23 @@ badge {
     alignment: center;
 }
 
+badge.xsmall {
+    size: 14px;
+}
+
+badge.small {
+    size: 18px;
+}
+
+badge.medium {
+    size: 20px;
+}
+
+badge.large {
+    size: 24px;
+}
+
 badge > label {
-    font-size: 12px;
     alignment: center;
     size: 1s;
 }
@@ -619,6 +634,12 @@ select {
     width: auto;
     height: 32px;
     min-width: 64px;
+}
+
+select .select-clear {
+    left: 1s;
+    right: 4px;
+    padding: 0px;
 }
 
 select popup {
