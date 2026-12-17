@@ -484,7 +484,7 @@ impl ResourceManager {
     }
 
     fn negotiate_translation_locale(&self, locale: &LanguageIdentifier) -> LanguageIdentifier {
-        if self.translations.contains_key(locale) {
+        if locale != &LanguageIdentifier::default() && self.translations.contains_key(locale) {
             return locale.clone();
         }
 
@@ -524,13 +524,14 @@ impl ResourceManager {
             fluent_langneg::NegotiationStrategy::Filtering,
         );
 
-        langs
-            .first()
-            .map(|lang| {
-                lang.to_string()
-                    .parse()
-                    .expect("negotiated ICU locale must parse as a unic-langid identifier")
-            })
+        let negotiated = langs.first().map(|lang| {
+            lang.to_string()
+                .parse()
+                .expect("negotiated ICU locale must parse as a unic-langid identifier")
+        });
+
+        negotiated
+            .filter(|locale| available.contains(&locale))
             .unwrap_or_else(|| fallback_native.clone())
     }
 
