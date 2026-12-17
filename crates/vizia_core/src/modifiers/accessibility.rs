@@ -114,6 +114,9 @@ pub trait AccessibilityModifiers: internal::Modifiable {
     }
 
     /// Sets whether the view should be announced as expanded (`true`) or collapsed (`false`).
+    ///
+    /// A [`Role::Button`] with an expanded state is a disclosure button: assistive technologies can ask it to
+    /// expand or collapse, so it must handle [`Action::Expand`] and [`Action::Collapse`] action requests.
     fn expanded<U: Into<bool>>(mut self, expanded: impl Res<U>) -> Self {
         let entity = self.entity();
         let current = self.current();
@@ -123,6 +126,20 @@ pub trait AccessibilityModifiers: internal::Modifiable {
                 cx.style.needs_access_update(entity);
             });
         });
+
+        self
+    }
+
+    /// Sets the kind of popup, such as a menu or a listbox, which the view opens.
+    ///
+    /// Assistive technologies can ask a view with a popup to expand or collapse it, so a view which sets this
+    /// must handle [`Action::Expand`] and [`Action::Collapse`] action requests, for example in a
+    /// [`WindowEvent::ActionRequest`] handler. Use together with [`expanded`](AccessibilityModifiers::expanded).
+    fn has_popup(mut self, has_popup: HasPopup) -> Self {
+        let entity = self.entity();
+
+        self.context().style.has_popup.insert(entity, has_popup);
+        self.context().style.needs_access_update(entity);
 
         self
     }
@@ -217,6 +234,62 @@ pub trait AccessibilityModifiers: internal::Modifiable {
         self.context().with_current(current, |cx| {
             position_in_set.set_or_bind(cx, move |cx, position_in_set| {
                 cx.style.position_in_set.insert(entity, position_in_set.get_value(cx).into());
+                cx.style.needs_access_update(entity);
+            });
+        });
+
+        self
+    }
+
+    /// Sets the total number of rows in a table or grid, including any rows which are not built.
+    fn row_count<U: Into<usize>>(mut self, row_count: impl Res<U>) -> Self {
+        let entity = self.entity();
+        let current = self.current();
+        self.context().with_current(current, |cx| {
+            row_count.set_or_bind(cx, move |cx, row_count| {
+                cx.style.row_count.insert(entity, row_count.get_value(cx).into());
+                cx.style.needs_access_update(entity);
+            });
+        });
+
+        self
+    }
+
+    /// Sets the total number of columns in a table or grid.
+    fn column_count<U: Into<usize>>(mut self, column_count: impl Res<U>) -> Self {
+        let entity = self.entity();
+        let current = self.current();
+        self.context().with_current(current, |cx| {
+            column_count.set_or_bind(cx, move |cx, column_count| {
+                cx.style.column_count.insert(entity, column_count.get_value(cx).into());
+                cx.style.needs_access_update(entity);
+            });
+        });
+
+        self
+    }
+
+    /// Sets the 0-based index of this row within its table or grid.
+    fn row_index<U: Into<usize>>(mut self, row_index: impl Res<U>) -> Self {
+        let entity = self.entity();
+        let current = self.current();
+        self.context().with_current(current, |cx| {
+            row_index.set_or_bind(cx, move |cx, row_index| {
+                cx.style.row_index.insert(entity, row_index.get_value(cx).into());
+                cx.style.needs_access_update(entity);
+            });
+        });
+
+        self
+    }
+
+    /// Sets the 0-based index of this column within its table or grid.
+    fn column_index<U: Into<usize>>(mut self, column_index: impl Res<U>) -> Self {
+        let entity = self.entity();
+        let current = self.current();
+        self.context().with_current(current, |cx| {
+            column_index.set_or_bind(cx, move |cx, column_index| {
+                cx.style.column_index.insert(entity, column_index.get_value(cx).into());
                 cx.style.needs_access_update(entity);
             });
         });

@@ -679,6 +679,17 @@ mod tests {
     }
 
     #[test]
+    fn built_in_translations_fall_back_for_unsupported_locales() {
+        let mut cx = Context::default();
+        cx.data::<Environment>().locale.set("und".parse().unwrap());
+        cx.add_built_in_translations();
+
+        let text = Localized::new("chip-close-name").to_string_local(&cx);
+
+        assert_eq!(text, "Remove");
+    }
+
+    #[test]
     fn missing_attribute_falls_back_to_key_attribute() {
         let mut cx = Context::default();
         cx.data::<Environment>().locale.set("en-US".parse().unwrap());

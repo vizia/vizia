@@ -60,34 +60,6 @@ impl Spinbox {
             on_increment: None,
         }
             .build(cx, move |cx| {
-                Keymap::from(vec![
-                    (
-                        KeyChord::new(Modifiers::empty(), Code::ArrowUp),
-                        KeymapEntry::new("Increment", |cx| cx.emit(SpinboxEvent::Increment)),
-                    ),
-                    (
-                        KeyChord::new(Modifiers::empty(), Code::ArrowRight),
-                        KeymapEntry::new("Increment", |cx| cx.emit(SpinboxEvent::Increment)),
-                    ),
-                    (
-                        KeyChord::new(Modifiers::empty(), Code::ArrowDown),
-                        KeymapEntry::new("Decrement", |cx| cx.emit(SpinboxEvent::Decrement)),
-                    ),
-                    (
-                        KeyChord::new(Modifiers::empty(), Code::ArrowLeft),
-                        KeymapEntry::new("Decrement", |cx| cx.emit(SpinboxEvent::Decrement)),
-                    ),
-                    (
-                        KeyChord::new(Modifiers::empty(), Code::Home),
-                        KeymapEntry::new("Set Min", |cx| cx.emit(SpinboxEvent::SetMin)),
-                    ),
-                    (
-                        KeyChord::new(Modifiers::empty(), Code::End),
-                        KeymapEntry::new("Set Max", |cx| cx.emit(SpinboxEvent::SetMax)),
-                    ),
-                ])
-                .build(cx);
-
                 let at_min = Memo::new(move |_| {
                     matches!((min.get(), numeric_value.get()), (Some(min), value) if value <= min)
                 });
@@ -132,7 +104,45 @@ impl Spinbox {
                         .class("spinbox-button");
                     }
                 });
-                Textbox::new(cx, numeric_value).class("spinbox-value").role(Role::SpinButton);
+                let textbox = Textbox::new(cx, numeric_value)
+                    .class("spinbox-value")
+                    .role(Role::SpinButton)
+                    .entity();
+                cx.with_current(textbox, |cx| {
+                    Keymap::from(vec![
+                        (
+                            KeyChord::new(Modifiers::empty(), Code::ArrowUp),
+                            KeymapEntry::new("Increment", |cx| cx.emit(SpinboxEvent::Increment))
+                                .consume(),
+                        ),
+                        (
+                            KeyChord::new(Modifiers::empty(), Code::ArrowRight),
+                            KeymapEntry::new("Increment", |cx| cx.emit(SpinboxEvent::Increment))
+                                .consume(),
+                        ),
+                        (
+                            KeyChord::new(Modifiers::empty(), Code::ArrowDown),
+                            KeymapEntry::new("Decrement", |cx| cx.emit(SpinboxEvent::Decrement))
+                                .consume(),
+                        ),
+                        (
+                            KeyChord::new(Modifiers::empty(), Code::ArrowLeft),
+                            KeymapEntry::new("Decrement", |cx| cx.emit(SpinboxEvent::Decrement))
+                                .consume(),
+                        ),
+                        (
+                            KeyChord::new(Modifiers::empty(), Code::Home),
+                            KeymapEntry::new("Set Min", |cx| cx.emit(SpinboxEvent::SetMin))
+                                .consume(),
+                        ),
+                        (
+                            KeyChord::new(Modifiers::empty(), Code::End),
+                            KeymapEntry::new("Set Max", |cx| cx.emit(SpinboxEvent::SetMax))
+                                .consume(),
+                        ),
+                    ])
+                    .build(cx);
+                });
                 Binding::new(cx, orientation, move |cx| match orientation.get() {
                     Orientation::Horizontal => {
                         Button::new(cx, |cx| {

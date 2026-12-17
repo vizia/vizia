@@ -924,10 +924,7 @@ impl ApplicationHandler<UserEvent> for Application {
                         WindowEvent::MouseScroll(x, y)
                     }
                     winit::event::MouseScrollDelta::PixelDelta(pos) => {
-                        WindowEvent::MouseScroll(
-                            pos.x as f32 / 20.0,
-                            pos.y as f32 / 20.0, // this number calibrated for wayland
-                        )
+                        WindowEvent::MouseScrollPixels(pos.x as f32, pos.y as f32)
                     }
                 };
 
