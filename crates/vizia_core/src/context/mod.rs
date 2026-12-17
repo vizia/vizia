@@ -999,8 +999,16 @@ impl Context {
             return;
         }
 
-        self.load_translation("en-US".parse().unwrap(), DEFAULT_TRANSLATION_EN_US)
+        let en_us: LanguageIdentifier = "en-US".parse().unwrap();
+        self.load_translation(en_us.clone(), DEFAULT_TRANSLATION_EN_US)
             .expect("Failed to load built-in en-US translation resources");
+
+        let default_locale = LanguageIdentifier::default();
+        if default_locale != en_us {
+            self.load_translation(default_locale, DEFAULT_TRANSLATION_EN_US)
+                .expect("Failed to load built-in default translation resources");
+        }
+
         self.built_in_translations_added = true;
     }
 
@@ -1642,6 +1650,15 @@ mod tests {
         cx.windows.insert(Entity::root(), WindowState::default());
         cx.cache.set_bounds(Entity::root(), BoundingBox { x: 0.0, y: 0.0, w: 400.0, h: 400.0 });
         cx
+    }
+
+    #[test]
+    fn built_in_translations_resolve_from_the_default_bundle() {
+        let mut cx = context();
+        cx.add_built_in_translations();
+        cx.data::<Environment>().locale.set("zz-ZZ".parse().unwrap());
+
+        assert_eq!(Localized::new("chip-close-name").to_string_local(&cx), "Remove");
     }
 
     #[test]
