@@ -646,6 +646,15 @@ select popup {
     max-height: 200px;
 }
 
+select .select-group-label {
+    width: 1s;
+    height: auto;
+    padding-left: 8px;
+    padding-right: 8px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+}
+
 /* POPUP */
 
 popup {

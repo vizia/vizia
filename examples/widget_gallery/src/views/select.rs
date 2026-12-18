@@ -63,6 +63,17 @@ pub fn select(cx: &mut Context) {
     let selected_option_1 = Signal::new(Some(0usize));
     let selected_option_2 = Signal::new(None);
     let clearable_selection = Signal::new(None);
+    let grouped_selection = Signal::new(None);
+    let color_groups = Signal::new(vec![
+        SelectGroup::new(
+            Localized::new("select-group-warm"),
+            ["red", "yellow", "magenta"].map(Localized::new).to_vec(),
+        ),
+        SelectGroup::new(
+            Localized::new("select-group-cool"),
+            ["green", "blue", "cyan"].map(Localized::new).to_vec(),
+        ),
+    ]);
     let disabled_selection = Signal::new(Some(1usize));
     let dynamic_options = Signal::new(["red", "green"].map(Localized::new).to_vec());
     let dynamic_selection = Signal::new(None);
@@ -130,6 +141,18 @@ pub fn select(cx: &mut Context) {
                 Button::new(cx, |cx| Label::new(cx, Localized::new("select-clear")))
                     .on_press(move |_cx| clearable_selection.set(None))
                     .disabled(clearable_selection.map(|selection| selection.is_none()));
+            })
+            .gap(Pixels(2.0))
+            .size(Auto);
+        });
+
+        DemoRegion::new(cx, Localized::new("select-grouped-demo"), move |cx| {
+            VStack::new(cx, |cx| {
+                Label::new(cx, Localized::new("select-color-label")).class("field-label");
+                Select::grouped(cx, color_groups, grouped_selection, true)
+                    .placeholder(Localized::new("select-placeholder"))
+                    .on_select(move |_cx, index| grouped_selection.set(Some(index)))
+                    .width(Pixels(150.0));
             })
             .gap(Pixels(2.0))
             .size(Auto);
@@ -261,6 +284,9 @@ mod tests {
             "select-current-label",
             "select-no-selection",
             "select-clear",
+            "select-grouped-demo",
+            "select-group-warm",
+            "select-group-cool",
             "select-disabled-demo",
             "select-enabled-label",
             "select-disabled-label",

@@ -981,6 +981,12 @@ select list.selectable scroll-content {
     padding: var(--control-radius);
 }
 
+select .select-group-label {
+    color: var(--muted-foreground);
+    font-size: 12px;
+    font-weight: 650;
+}
+
 select list.selectable list-item {
     corner-radius: var(--control-radius);
 }

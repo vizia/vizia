@@ -4,6 +4,41 @@ use crate::context::TreeProps;
 use crate::icons::{ICON_CHECK, ICON_CHEVRON_DOWN, ICON_X};
 use crate::prelude::*;
 
+/// A labeled group of options in a grouped [`Select`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectGroup<L, T> {
+    /// The localized label for this group.
+    pub label: L,
+    /// The selectable options in this group.
+    pub options: Vec<T>,
+}
+
+impl<L, T> SelectGroup<L, T> {
+    /// Creates a group with a label and its options.
+    pub fn new(label: L, options: Vec<T>) -> Self {
+        Self { label, options }
+    }
+}
+
+impl<L: Clone, T: Clone> Res<SelectGroup<L, T>> for SelectGroup<L, T> {
+    fn get_value(&self, _: &impl DataContext) -> SelectGroup<L, T> {
+        self.clone()
+    }
+}
+
+pub(crate) fn select_label<T: ToStringLocalized + Clone + 'static>(
+    cx: &mut Context,
+    text: Signal<T>,
+) -> Handle<Label> {
+    let locale = cx.environment().locale;
+    Label::new(cx, text).bind(locale, move |handle| {
+        let name = text.get().to_string_local(&handle);
+        let entity = handle.entity();
+        handle.cx.style.name.insert(entity, name);
+        handle.cx.style.needs_access_update(entity);
+    })
+}
+
 /// A view which allows the user to select an item from a dropdown list.
 pub struct Select {
     on_select: Option<Box<dyn Fn(&mut EventContext, usize)>>,
@@ -36,6 +71,73 @@ impl Select {
         S: Res<Option<usize>> + 'static,
     {
         let list = list.to_signal(cx);
+        Self::new_inner(cx, list, selected, show_handle, move |cx| {
+            List::new(cx, list, |cx, _, item| {
+                Svg::new(cx, ICON_CHECK).class("checkmark").size(Pixels(16.0));
+                select_label(cx, item).hoverable(false);
+            })
+        })
+    }
+
+    /// Creates a Select with labeled groups and separators between non-empty groups.
+    /// Empty groups are not displayed.
+    ///
+    /// Selection indices count options across all groups, excluding labels and separators.
+    /// When groups change, callers should update the externally controlled selection as needed.
+    ///
+    /// ```
+    /// # use vizia_core::prelude::*;
+    /// # let cx = &mut Context::default();
+    /// let groups = Signal::new(vec![
+    ///     SelectGroup::new("Warm", vec!["Red", "Yellow"]),
+    ///     SelectGroup::new("Cool", vec!["Green", "Blue"]),
+    /// ]);
+    /// let selected = Signal::new(None);
+    /// Select::grouped(cx, groups, selected, true)
+    ///     .on_select(move |_, index| selected.set(Some(index)));
+    ///
+    /// // Static groups can also be supplied directly.
+    /// Select::grouped(cx, vec![SelectGroup::new("Sizes", vec!["Small", "Large"])],
+    ///     Signal::new(None), true);
+    /// ```
+    pub fn grouped<G, S, L, T>(
+        cx: &mut Context,
+        groups: G,
+        selected: S,
+        show_handle: bool,
+    ) -> Handle<Self>
+    where
+        G: Res<Vec<SelectGroup<L, T>>> + 'static,
+        L: ToStringLocalized + Clone + PartialEq + 'static,
+        T: ToStringLocalized + Clone + PartialEq + 'static,
+        S: Res<Option<usize>> + 'static,
+    {
+        let groups = groups.to_signal(cx);
+        let list = groups.map(|groups| {
+            groups.iter().flat_map(|group| group.options.iter().cloned()).collect::<Vec<_>>()
+        });
+        let list = list.to_signal(cx);
+        Self::new_inner(cx, list, selected, show_handle, move |cx| {
+            List::new_grouped(cx, groups, |cx, _, item| {
+                Svg::new(cx, ICON_CHECK).class("checkmark").size(Pixels(16.0));
+                select_label(cx, item).hoverable(false);
+            })
+        })
+    }
+
+    fn new_inner<S, V, T, F>(
+        cx: &mut Context,
+        list: Signal<V>,
+        selected: S,
+        show_handle: bool,
+        build_list: F,
+    ) -> Handle<Self>
+    where
+        V: Deref<Target = [T]> + Clone + 'static,
+        T: 'static + ToStringLocalized + Clone + PartialEq,
+        S: Res<Option<usize>> + 'static,
+        F: 'static + for<'a> Fn(&'a mut Context) -> Handle<'a, List>,
+    {
         let is_open = Signal::new(false);
         let placeholder = Signal::new(String::new());
         let display_text = Signal::new(String::new());
@@ -175,30 +277,26 @@ impl Select {
                     Popover::new(cx, |cx| {
                         let list_signal = list;
 
-                        List::new(cx, list_signal, move |cx, _, item| {
-                            Svg::new(cx, ICON_CHECK).class("checkmark").size(Pixels(16.0));
-                            Label::new(cx, item.map(|v| v.clone())).hoverable(false);
-                        })
-                        .selectable(Selectable::Single)
-                        .min_selected(min_selected)
-                        .max_selected(max_selected)
-                        .type_ahead_text(move |cx, index| {
-                            list_signal
-                                .with(|list| list.get(index).map(|item| item.to_string_local(cx)))
-                        })
-                        .focus_first_item_on_focus_in(false)
-                        .selection(
-                            selected.map(
-                                |s| {
+                        build_list(cx)
+                            .selectable(Selectable::Single)
+                            .min_selected(min_selected)
+                            .max_selected(max_selected)
+                            .type_ahead_text(move |cx, index| {
+                                list_signal.with(|list| {
+                                    list.get(index).map(|item| item.to_string_local(cx))
+                                })
+                            })
+                            .focus_first_item_on_focus_in(false)
+                            .selection(
+                                selected.map(|s| {
                                     if let Some(index) = s { vec![*index] } else { vec![] }
-                                },
-                            ),
-                        )
-                        .on_select(|cx, index| {
-                            cx.emit(SelectEvent::SetOption(index));
-                            cx.emit(PopupEvent::Close);
-                        })
-                        .focused(true);
+                                }),
+                            )
+                            .on_select(|cx, index| {
+                                cx.emit(SelectEvent::SetOption(index));
+                                cx.emit(PopupEvent::Close);
+                            })
+                            .focused(true);
                     })
                     .arrow_size(Pixels(4.0))
                     .on_blur(|cx| cx.emit(PopupEvent::Close));
@@ -394,6 +492,212 @@ mod tests {
         fn is_open(&self) -> bool {
             self.cx.views.get(&self.select).unwrap().downcast_ref::<Select>().unwrap().is_open.get()
         }
+    }
+
+    struct GroupFixture {
+        cx: Context,
+        select: Entity,
+        trigger: Entity,
+        groups: Signal<Vec<SelectGroup<Localized, Localized>>>,
+        selected: Signal<Option<usize>>,
+    }
+
+    impl GroupFixture {
+        fn new() -> Self {
+            let mut cx = Context::default();
+            cx.windows.insert(Entity::root(), WindowState::default());
+            cx.load_translation(
+                "en-US".parse().unwrap(),
+                "warm = Warm\ncool = Cool\nred = Red\nblue = Blue\ngreen = Green",
+            )
+            .unwrap();
+            cx.load_translation(
+                "fr".parse().unwrap(),
+                "warm = Chaud\ncool = Froid\nred = Rouge\nblue = Bleu\ngreen = Vert",
+            )
+            .unwrap();
+            let groups = Signal::new(vec![
+                SelectGroup::new(Localized::new("warm"), vec![]),
+                SelectGroup::new(Localized::new("warm"), vec![Localized::new("red")]),
+                SelectGroup::new(
+                    Localized::new("cool"),
+                    vec![Localized::new("blue"), Localized::new("green")],
+                ),
+                SelectGroup::new(Localized::new("cool"), vec![]),
+            ]);
+            let selected = Signal::new(None);
+            let select = Select::grouped(&mut cx, groups, selected, true)
+                .placeholder("Choose")
+                .on_select(move |_, index| selected.set(Some(index)))
+                .entity();
+            let trigger = cx.tree.get_first_child(select).unwrap();
+            let mut fixture = Self { cx, select, trigger, groups, selected };
+            fixture.frame();
+            fixture.cx.focused = trigger;
+            fixture.key(WindowEvent::KeyDown(Code::ArrowDown, None));
+            fixture
+        }
+
+        fn frame(&mut self) {
+            for _ in 0..4 {
+                vizia_reactive::Runtime::drain_pending_work();
+                binding_system(&mut self.cx);
+                style_system(&mut self.cx);
+                EventManager::new().flush_events(&mut self.cx, |_| {});
+            }
+        }
+
+        fn key(&mut self, event: WindowEvent) {
+            self.cx.send_event(Event::new(event).origin(Entity::root()).propagate(Propagation::Up));
+            self.frame();
+        }
+
+        fn with_role(&self, role: Role) -> Vec<Entity> {
+            TreeIterator::subtree(&self.cx.tree, self.select)
+                .filter(|entity| self.cx.style.role.get(*entity) == Some(&role))
+                .collect()
+        }
+
+        fn class(&self, class: &str) -> Vec<Entity> {
+            TreeIterator::subtree(&self.cx.tree, self.select)
+                .filter(|entity| {
+                    self.cx
+                        .style
+                        .classes
+                        .get(*entity)
+                        .is_some_and(|classes| classes.contains(class))
+                })
+                .collect()
+        }
+    }
+
+    #[test]
+    fn grouped_options_navigate_and_select_across_groups() {
+        let mut fixture = GroupFixture::new();
+        let options = fixture.with_role(Role::ListBoxOption);
+        assert_eq!(options.len(), 3);
+        assert_eq!(fixture.with_role(Role::ListBox).len(), 1);
+        fixture.key(WindowEvent::KeyDown(Code::ArrowDown, None));
+        assert_eq!(fixture.cx.focused, options[0]);
+        fixture.key(WindowEvent::KeyDown(Code::ArrowDown, None));
+        assert_eq!(fixture.cx.focused, options[1]);
+        fixture.key(WindowEvent::KeyDown(Code::End, None));
+        assert_eq!(fixture.cx.focused, options[2]);
+        fixture.key(WindowEvent::KeyDown(Code::Home, None));
+        assert_eq!(fixture.cx.focused, options[0]);
+        fixture.key(WindowEvent::CharInput('b'));
+        assert_eq!(fixture.cx.focused, options[1]);
+        fixture.key(WindowEvent::KeyDown(Code::Enter, None));
+        assert_eq!(fixture.selected.get(), Some(1));
+        assert_eq!(fixture.cx.focused, fixture.trigger);
+        assert_eq!(
+            fixture.cx.style.text_value.get(fixture.trigger).map(String::as_str),
+            Some("Blue")
+        );
+    }
+
+    #[test]
+    fn grouped_options_can_be_selected_by_pointer() {
+        let mut fixture = GroupFixture::new();
+        let option = fixture.with_role(Role::ListBoxOption)[2];
+        fixture.cx.hovered = option;
+        fixture.cx.send_event(Event::new(WindowEvent::Press { mouse: true }).target(option));
+        fixture.frame();
+        assert_eq!(fixture.selected.get(), Some(2));
+        assert_eq!(fixture.cx.focused, fixture.trigger);
+    }
+
+    #[test]
+    fn grouped_options_expose_named_groups_and_decorative_separators() {
+        let mut fixture = GroupFixture::new();
+        let groups = fixture.class("select-group");
+        let options = fixture.with_role(Role::ListBoxOption);
+        let separators = fixture.class("select-group-divider");
+        assert_eq!(groups.len(), 2);
+        assert_eq!(separators.len(), 1);
+        let update = crate::systems::accessibility::initial_accessibility_system(&mut fixture.cx);
+        for (group, expected_options) in [(groups[0], &options[..1]), (groups[1], &options[1..])] {
+            let node = &update.nodes.iter().find(|(id, _)| *id == group.accesskit_id()).unwrap().1;
+            assert_eq!(node.role(), Role::Group);
+            let label = node.labelled_by().first().copied().unwrap();
+            assert!(
+                update.nodes.iter().any(|(id, node)| *id == label && node.role() == Role::Label)
+            );
+            for option in expected_options {
+                assert!(node.children().contains(&option.accesskit_id()));
+            }
+        }
+        let separator =
+            &update.nodes.iter().find(|(id, _)| *id == separators[0].accesskit_id()).unwrap().1;
+        assert!(separator.is_hidden());
+    }
+
+    #[test]
+    fn grouped_options_update_when_groups_or_locale_change() {
+        let mut fixture = GroupFixture::new();
+        let label = fixture.class("select-group-label")[0];
+        assert_eq!(fixture.cx.style.text.get(label).map(String::as_str), Some("Warm"));
+        fixture.cx.environment().locale.set("fr".parse().unwrap());
+        fixture.frame();
+        assert_eq!(fixture.cx.style.text.get(label).map(String::as_str), Some("Chaud"));
+        assert_eq!(fixture.cx.style.name.get(label).map(String::as_str), Some("Chaud"));
+        fixture.key(WindowEvent::CharInput('v'));
+        let options = fixture.with_role(Role::ListBoxOption);
+        assert_eq!(fixture.cx.focused, options[2]);
+        fixture.key(WindowEvent::KeyDown(Code::Enter, None));
+        assert_eq!(fixture.selected.get(), Some(2));
+        assert_eq!(
+            fixture.cx.style.text_value.get(fixture.trigger).map(String::as_str),
+            Some("Vert")
+        );
+
+        fixture.groups.update(|groups| groups[1].options.push(Localized::new("green")));
+        fixture.frame();
+        assert_eq!(
+            fixture.cx.style.text_value.get(fixture.trigger).map(String::as_str),
+            Some("Bleu")
+        );
+        fixture.cx.focused = fixture.trigger;
+        fixture.key(WindowEvent::KeyDown(Code::ArrowDown, None));
+        assert_eq!(fixture.with_role(Role::ListBoxOption).len(), 4);
+    }
+
+    #[test]
+    fn grouped_options_remain_navigable_after_updates_while_open() {
+        let mut fixture = GroupFixture::new();
+        fixture.key(WindowEvent::KeyDown(Code::ArrowDown, None));
+        fixture.groups.update(|groups| groups[1].options.push(Localized::new("green")));
+        fixture.frame();
+        let options = fixture.with_role(Role::ListBoxOption);
+        assert_eq!(options.len(), 4);
+        assert_eq!(fixture.cx.focused, options[0]);
+        fixture.key(WindowEvent::KeyDown(Code::ArrowDown, None));
+        assert_eq!(fixture.cx.focused, options[1]);
+        fixture.key(WindowEvent::KeyDown(Code::Enter, None));
+        assert_eq!(fixture.selected.get(), Some(1));
+    }
+
+    #[test]
+    fn grouped_options_can_be_emptied_and_repopulated_while_open() {
+        let mut fixture = GroupFixture::new();
+        fixture.key(WindowEvent::KeyDown(Code::ArrowDown, None));
+        fixture.groups.set(vec![]);
+        fixture.frame();
+        assert!(fixture.with_role(Role::ListBoxOption).is_empty());
+        assert!(fixture.class("select-group").is_empty());
+        assert!(fixture.class("select-group-divider").is_empty());
+        fixture.key(WindowEvent::KeyDown(Code::ArrowDown, None));
+        assert_eq!(fixture.selected.get(), None);
+        fixture
+            .groups
+            .set(vec![SelectGroup::new(Localized::new("cool"), vec![Localized::new("blue")])]);
+        fixture.frame();
+        let options = fixture.with_role(Role::ListBoxOption);
+        assert_eq!(options.len(), 1);
+        fixture.key(WindowEvent::KeyDown(Code::ArrowDown, None));
+        assert_eq!(fixture.cx.focused, options[0]);
+        fixture.key(WindowEvent::KeyDown(Code::Enter, None));
+        assert_eq!(fixture.selected.get(), Some(0));
     }
 
     #[test]
