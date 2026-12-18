@@ -90,6 +90,12 @@ impl View for Button {
         Some("button")
     }
 
+    fn accessibility(&self, _cx: &mut AccessContext, node: &mut AccessNode) {
+        if self.action.is_some() {
+            node.node_builder.add_action(Action::Click);
+        }
+    }
+
     fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
         event.map(|window_event, meta| match window_event {
             WindowEvent::PressDown { mouse: _ } => {
@@ -106,15 +112,19 @@ impl View for Button {
                 }
             }
 
-            WindowEvent::ActionRequest(action) => match action.action {
-                Action::Click => {
-                    if let Some(action) = &self.action {
-                        (action)(cx);
+            WindowEvent::ActionRequest(action)
+                if meta.target == cx.current() && !cx.is_disabled() =>
+            {
+                match action.action {
+                    Action::Click => {
+                        if let Some(action) = &self.action {
+                            (action)(cx);
+                        }
                     }
-                }
 
-                _ => {}
-            },
+                    _ => {}
+                }
+            }
 
             _ => {}
         });
@@ -276,5 +286,52 @@ impl ButtonModifiers for Handle<'_, ButtonGroup> {
                 }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{accessibility::IntoNode, context::WindowState, events::EventManager};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[test]
+    fn accessible_click_respects_disabled_state() {
+        for disabled in [false, true] {
+            let mut cx = Context::default();
+            cx.windows.insert(Entity::root(), WindowState::default());
+            let count = Arc::new(AtomicUsize::new(0));
+            let clicks = count.clone();
+            let button = Button::new(&mut cx, |cx| Label::new(cx, "Button"))
+                .on_press(move |_| {
+                    clicks.fetch_add(1, Ordering::Relaxed);
+                })
+                .disabled(disabled)
+                .entity();
+            let update = crate::systems::accessibility::initial_accessibility_system(&mut cx);
+            assert!(
+                update
+                    .nodes
+                    .iter()
+                    .find(|(id, _)| *id == button.accesskit_id())
+                    .unwrap()
+                    .1
+                    .supports_action(Action::Click)
+            );
+            cx.send_event(
+                Event::new(WindowEvent::ActionRequest(accesskit::ActionRequest {
+                    action: Action::Click,
+                    target_tree: accesskit::TreeId::ROOT,
+                    target_node: button.accesskit_id(),
+                    data: None,
+                }))
+                .direct(button),
+            );
+            EventManager::new().flush_events(&mut cx, |_| {});
+            assert_eq!(count.load(Ordering::Relaxed), usize::from(!disabled));
+        }
     }
 }

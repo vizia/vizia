@@ -577,6 +577,7 @@ impl<V: View> ActionModifiers<V> for Handle<'_, V> {
             .and_then(|view_handler| view_handler.downcast_mut::<Button>())
         {
             view.action = Some(Box::new(action));
+            self.cx.style.needs_access_update(self.entity);
             return self;
         }
 
