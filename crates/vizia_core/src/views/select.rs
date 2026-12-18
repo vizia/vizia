@@ -73,8 +73,8 @@ impl Select {
         let list = list.to_signal(cx);
         Self::new_inner(cx, list, selected, show_handle, move |cx| {
             List::new(cx, list, |cx, _, item| {
-                Svg::new(cx, ICON_CHECK).class("checkmark").size(Pixels(16.0));
                 select_label(cx, item).hoverable(false);
+                Svg::new(cx, ICON_CHECK).class("checkmark").size(Pixels(16.0));
             })
         })
     }
@@ -119,8 +119,8 @@ impl Select {
         let list = list.to_signal(cx);
         Self::new_inner(cx, list, selected, show_handle, move |cx| {
             List::new_grouped(cx, groups, |cx, _, item| {
-                Svg::new(cx, ICON_CHECK).class("checkmark").size(Pixels(16.0));
                 select_label(cx, item).hoverable(false);
+                Svg::new(cx, ICON_CHECK).class("checkmark").size(Pixels(16.0));
             })
         })
     }
