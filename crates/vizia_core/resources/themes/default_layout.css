@@ -432,6 +432,12 @@ popup list list-item {
     layout-type: row;
 }
 
+select popup list list-item,
+combobox popup list list-item {
+    gap: 1s;
+    min-gap: 8px;
+}
+
 dropdown vstack,
 combobox vstack {
     padding: auto;
