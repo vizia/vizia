@@ -232,19 +232,24 @@ impl Select {
             .text_value(display_text)
             .on_press(|cx| cx.emit(PopupEvent::Open));
 
-            if show_handle {
-                Button::new(cx, |cx| Svg::new(cx, ICON_X).size(Pixels(16.0)))
-                    .class("select-clear")
-                    .variant(ButtonVariant::Text)
-                    .name(Localized::new("select-clear-name"))
-                    .position_type(PositionType::Absolute)
-                    .size(Pixels(24.0))
-                    .top(Stretch(1.0))
-                    .bottom(Stretch(1.0))
-                    .display(show_clear)
-                    .hidden(show_clear.map(|show| !show))
-                    .on_press(|cx| cx.emit(SelectEvent::Clear));
-            }
+            let clear_button = if show_handle {
+                Some(
+                    Button::new(cx, |cx| Svg::new(cx, ICON_X).size(Pixels(16.0)))
+                        .class("select-clear")
+                        .variant(ButtonVariant::Text)
+                        .name(Localized::new("select-clear-name"))
+                        .position_type(PositionType::Absolute)
+                        .size(Pixels(24.0))
+                        .top(Stretch(1.0))
+                        .bottom(Stretch(1.0))
+                        .display(show_clear)
+                        .hidden(show_clear.map(|show| !show))
+                        .on_press(|cx| cx.emit(SelectEvent::Clear))
+                        .entity(),
+                )
+            } else {
+                None
+            };
 
             cx.add_listener(move |select: &mut Select, cx, event| {
                 event.map(|window_event, meta| match window_event {
@@ -299,7 +304,15 @@ impl Select {
                             .focused(true);
                     })
                     .arrow_size(Pixels(4.0))
-                    .on_blur(|cx| cx.emit(PopupEvent::Close));
+                    .on_blur_filtered(
+                        |cx| cx.emit(PopupEvent::Close),
+                        move |cx| {
+                            clear_button.is_some_and(|clear_button| {
+                                cx.hovered() == clear_button
+                                    || cx.hovered().is_descendant_of(cx.tree, clear_button)
+                            })
+                        },
+                    );
                 }
             });
         })
@@ -885,6 +898,10 @@ mod tests {
             self.cx.send_event(Event::new(event).origin(Entity::root()).propagate(Propagation::Up));
             self.frame();
         }
+
+        fn is_open(&self) -> bool {
+            self.cx.views.get(&self.select).unwrap().downcast_ref::<Select>().unwrap().is_open.get()
+        }
     }
 
     #[test]
@@ -1049,6 +1066,55 @@ mod tests {
                 .get()
         );
         assert_eq!(fixture.selected.get(), None);
+    }
+
+    #[test]
+    fn clicking_clear_while_open_clears_and_closes_on_the_first_click() {
+        let mut fixture = ClearFixture::new(true, true, Some(0));
+        let button = fixture.clear_button().unwrap();
+        fixture.cx.focused = fixture.trigger;
+        fixture.key(WindowEvent::KeyDown(Code::ArrowDown, None));
+        assert!(
+            fixture
+                .cx
+                .views
+                .get(&fixture.select)
+                .unwrap()
+                .downcast_ref::<Select>()
+                .unwrap()
+                .is_open
+                .get()
+        );
+
+        fixture.cx.hovered = button;
+        fixture.cx.send_event(
+            Event::new(WindowEvent::MouseDown(MouseButton::Left))
+                .origin(Entity::root())
+                .target(button),
+        );
+        fixture.frame();
+        assert!(
+            fixture
+                .cx
+                .views
+                .get(&fixture.select)
+                .unwrap()
+                .downcast_ref::<Select>()
+                .unwrap()
+                .is_open
+                .get()
+        );
+
+        fixture.cx.hovered = button;
+        fixture.cx.send_event(
+            Event::new(WindowEvent::MouseUp(MouseButton::Left))
+                .origin(Entity::root())
+                .target(button),
+        );
+        fixture.frame();
+        assert_eq!(fixture.clears.get(), 1);
+        assert_eq!(fixture.selected.get(), None);
+        assert!(!fixture.is_open());
     }
 
     #[test]
