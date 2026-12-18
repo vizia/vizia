@@ -529,6 +529,7 @@ mod tests {
                 "warm = Chaud\ncool = Froid\nred = Rouge\nblue = Bleu\ngreen = Vert",
             )
             .unwrap();
+            cx.environment().locale.set("en-US".parse().unwrap());
             let groups = Signal::new(vec![
                 SelectGroup::new(Localized::new("warm"), vec![]),
                 SelectGroup::new(Localized::new("warm"), vec![Localized::new("red")]),
