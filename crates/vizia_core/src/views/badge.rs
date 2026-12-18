@@ -187,7 +187,7 @@ where
         let entity = self.entity();
 
         self.context().with_current(entity, |cx| {
-            (content)(cx);
+            (content)(cx).hoverable(false);
         });
 
         self
@@ -208,5 +208,32 @@ impl Handle<'_, Badge> {
                 badge.placement.set(converted);
             });
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attached_badges_are_not_hoverable() {
+        let mut cx = Context::default();
+        let host = Button::new(&mut cx, |cx| Label::new(cx, "Inbox"))
+            .badge(|cx| Badge::new(cx, |cx| Label::new(cx, "2")))
+            .entity();
+        let badge = host.branch_iter(&cx.tree).find(|entity| {
+            cx.views
+                .get(entity)
+                .and_then(|view| view.element())
+                .is_some_and(|element| element == "badge")
+        });
+
+        let badge = badge.unwrap();
+        assert!(
+            !cx.style
+                .abilities
+                .get(badge)
+                .is_some_and(|abilities| abilities.contains(Abilities::HOVERABLE))
+        );
     }
 }

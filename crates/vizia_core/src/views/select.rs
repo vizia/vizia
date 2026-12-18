@@ -678,6 +678,26 @@ mod tests {
     }
 
     #[test]
+    fn grouped_label_updates_preserve_the_active_option() {
+        let mut fixture = GroupFixture::new();
+        fixture.selected.set(Some(0));
+        fixture.frame();
+        fixture.key(WindowEvent::KeyDown(Code::ArrowDown, None));
+        let options = fixture.with_role(Role::ListBoxOption);
+        assert_eq!(fixture.cx.focused, options[1]);
+
+        fixture.groups.update(|groups| {
+            groups[1].label = Localized::new("warm");
+        });
+        fixture.frame();
+
+        let options = fixture.with_role(Role::ListBoxOption);
+        assert_eq!(fixture.cx.focused, options[1]);
+        fixture.key(WindowEvent::KeyDown(Code::Enter, None));
+        assert_eq!(fixture.selected.get(), Some(1));
+    }
+
+    #[test]
     fn grouped_options_can_be_emptied_and_repopulated_while_open() {
         let mut fixture = GroupFixture::new();
         fixture.key(WindowEvent::KeyDown(Code::ArrowDown, None));
