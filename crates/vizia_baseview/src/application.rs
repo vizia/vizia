@@ -1,11 +1,15 @@
 use crate::window::ViziaWindow;
-use crate::window::{create_surface, user_scaled_size};
+use crate::window::{
+    CurrentContext, create_dirty_surface, create_surface, gl_context, user_scaled_size,
+};
 use crate::window_settings::{FramePolicy, WindowParentingPolicy, WindowScalePolicy};
-use baseview::{Window, WindowContext};
+use baseview::dpi::LogicalSize;
+use baseview::{HandlerError, Window, WindowContext};
 use gl_rs as gl;
 use gl_rs::types::GLint;
 use raw_window_handle::HasWindowHandle;
 use skia_safe::gpu::gl::FramebufferInfo;
+use std::io;
 use vizia_core::events::EventManager;
 
 use crate::proxy::ProxyQueue;
@@ -289,6 +293,9 @@ pub(crate) struct ApplicationRunner {
     pub surface: skia_safe::Surface,
     pub dirty_surface: skia_safe::Surface,
     window_description: WindowDescription,
+    /// The inner size and user scale factor to go back to if the resize the app asked for fails.
+    /// On X11 that's only known in a later `resized`, so this is kept until a resize works.
+    size_before_request: Option<(WindowSize, f64)>,
     /// `true` when the underlying baseview window was opened via
     /// [`Application::open_parented`] or [`Application::create_window`]
     /// (i.e. the vizia application is embedded inside a host such as a DAW).
@@ -325,6 +332,7 @@ impl ApplicationRunner {
             surface,
             dirty_surface,
             window_description,
+            size_before_request: None,
             is_parented,
         }
     }
@@ -332,9 +340,9 @@ impl ApplicationRunner {
     /// Apply a new logical window size, before the user scale factor.
     ///
     /// Driven by `WindowEvent::SetSize(WindowSize)`.
-    fn apply_inner_size(&mut self, new_inner_size: WindowSize) {
+    fn apply_inner_size(&mut self, new_inner_size: WindowSize) -> Result<(), HandlerError> {
         self.window_description.inner_size = new_inner_size;
-        self.apply_window_description_size();
+        self.apply_window_description_size()
     }
 
     /// Apply a new user scale factor: resize the embedded window,
@@ -348,12 +356,12 @@ impl ApplicationRunner {
     /// the window's new size instead. On X11 the resize is asynchronous, so
     /// the size here is still the old one: the new scale is laid out in the
     /// old size until the `Resized` from the next loop applies the new one.
-    fn apply_user_scale(&mut self, new_user_scale: f64) {
+    fn apply_user_scale(&mut self, new_user_scale: f64) -> Result<(), HandlerError> {
         self.window_description.user_scale_factor = new_user_scale;
-        self.apply_window_description_size();
+        self.apply_window_description_size()
     }
 
-    fn apply_window_description_size(&mut self) {
+    fn apply_window_description_size(&mut self) -> Result<(), HandlerError> {
         // baseview treats the user scale factor as part of its
         // logical size, so the size we hand to `Window::resize` is
         // already user-scaled. The HiDPI factor is applied on top by
@@ -361,16 +369,21 @@ impl ApplicationRunner {
         // can't be resized outside its min and max size, so the size is
         // clamped the same way here and the surfaces match the window.
         let scaled_logical = user_scaled_size(&self.window_description, self.is_parented);
-        self.window_context.resize(scaled_logical).expect("Failed to resize window");
+        self.window_context.resize(scaled_logical)?;
 
         // Use the window's own size rather than working it out here, since
         // the platform may round or clamp the size.
-        self.handle_resized(self.window_context.size());
+        let new_size = self.window_context.size();
+        self.handle_resized(new_size)?;
+        if resize_finished(scaled_logical, new_size, cfg!(target_os = "linux")) {
+            self.size_before_request = None;
+        }
+        Ok(())
     }
 
     /// Handle all reactivity within a frame. The window instance is used to resize the window when
     /// needed.
-    pub fn on_frame_update(&mut self) -> bool {
+    pub fn on_frame_update(&mut self) -> Result<bool, HandlerError> {
         let update_scope = vizia_core::profiling::scope("update");
 
         // Pick up any effects enqueued by off-UI-thread `SyncSignal` writes since the last
@@ -415,14 +428,27 @@ impl ApplicationRunner {
             }
         });
 
-        match (pending_inner_size, pending_user_scale) {
+        if pending_inner_size.is_some() || pending_user_scale.is_some() {
+            let desc = &self.window_description;
+            self.size_before_request.get_or_insert((desc.inner_size, desc.user_scale_factor));
+        }
+
+        let previous_size = self.window_context.size();
+        let resized = match (pending_inner_size, pending_user_scale) {
             (Some(new_inner_size), Some(new_user_scale)) => {
                 self.window_description.inner_size = new_inner_size;
-                self.apply_user_scale(new_user_scale);
+                self.apply_user_scale(new_user_scale)
             }
             (Some(new_inner_size), None) => self.apply_inner_size(new_inner_size),
             (None, Some(new_user_scale)) => self.apply_user_scale(new_user_scale),
-            (None, None) => {}
+            (None, None) => Ok(()),
+        };
+
+        // The surfaces are still the previous size, so put the window back to it, like baseview
+        // does when `resized` returns an error. Returning the error here would close the window.
+        if resized.is_err() {
+            self.resize_failed();
+            let _ = self.window_context.resize(previous_size);
         }
 
         // if *cx.window_size() != self.current_window_size
@@ -494,11 +520,10 @@ impl ApplicationRunner {
         //     // self.event_manager.flush_events(cx.context());
         // }
 
-        let context =
-            self.window_context.gl_context().expect("Window was created without OpenGL support");
-        unsafe { context.make_current() }.expect("Failed to make GL context current");
+        let context = gl_context(&self.window_context)?;
+        let current = CurrentContext::make_current(&context)?;
         self.cx.process_style_updates();
-        unsafe { context.make_not_current() }.expect("Failed to make GL context not current");
+        current.make_not_current()?;
 
         let animations_playing = self.cx.process_animations();
 
@@ -511,23 +536,26 @@ impl ApplicationRunner {
         }
         drop(update_scope);
 
-        animations_playing || self.cx.has_queued_events() || has_redraw
+        Ok(animations_playing || self.cx.has_queued_events() || has_redraw)
     }
 
-    pub fn render(&mut self) {
+    pub fn render(&mut self) -> Result<(), HandlerError> {
         if self.should_redraw {
             let _scope = vizia_core::profiling::scope("draw");
-            let context = self
-                .window_context
-                .gl_context()
-                .expect("Window was created without OpenGL support");
-            unsafe { context.make_current() }.expect("Failed to make GL context current");
+            let context = gl_context(&self.window_context)?;
+            let current = CurrentContext::make_current(&context)?;
             self.cx.draw(Entity::root(), &mut self.surface, &mut self.dirty_surface);
-            self.gr_context.flush_and_submit().expect("Failed to flush and submit GPU commands");
+            self.gr_context.flush_and_submit().map_err(|e| {
+                io::Error::other(format!("Failed to flush and submit GPU commands: {e}"))
+            })?;
             self.should_redraw = false;
-            context.swap_buffers().expect("Failed to swap buffers");
-            unsafe { context.make_not_current() }.expect("Failed to make GL context not current");
+            context
+                .swap_buffers()
+                .map_err(|e| io::Error::other(format!("Failed to swap buffers: {e}")))?;
+            current.make_not_current()?;
         }
+
+        Ok(())
     }
 
     pub fn handle_event(&mut self, event: baseview::Event) -> baseview::EventStatus {
@@ -666,10 +694,13 @@ impl ApplicationRunner {
         status
     }
 
-    pub fn handle_resized(&mut self, new_size: baseview::WindowSize) {
-        let context =
-            self.window_context.gl_context().expect("Window was created without OpenGL support");
-        unsafe { context.make_current() }.expect("Failed to make GL context current");
+    /// Recreates the surfaces and lays the window out at `new_size`.
+    ///
+    /// If this returns an error the window still has its previous surfaces, and
+    /// [`resize_failed`](Self::resize_failed) has to be called.
+    pub fn handle_resized(&mut self, new_size: baseview::WindowSize) -> Result<(), HandlerError> {
+        let context = gl_context(&self.window_context)?;
+        let current = CurrentContext::make_current(&context)?;
 
         let fb_info = {
             let mut fboid: GLint = 0;
@@ -685,12 +716,15 @@ impl ApplicationRunner {
         let width = new_size.physical.width.max(1) as i32;
         let height = new_size.physical.height.max(1) as i32;
 
-        self.surface = create_surface((width, height), fb_info, &mut self.gr_context)
-            .expect("Could not create skia surface");
+        let mut surface = create_surface((width, height), fb_info, &mut self.gr_context)?;
+        self.dirty_surface = create_dirty_surface(&mut surface, (width, height))?;
+        if (self.surface.width(), self.surface.height()) != (width, height) {
+            self.size_before_request = None;
+        }
+        self.surface = surface;
 
-        self.dirty_surface = self.surface.new_surface_with_dimensions((width, height)).unwrap();
-
-        unsafe { context.make_not_current() }.expect("Failed to make GL context not current");
+        // The window is already drawing to the new surfaces, so this isn't a failed resize.
+        let _ = current.make_not_current();
 
         self.window_scale_factor = new_size.scale_factor;
 
@@ -704,6 +738,28 @@ impl ApplicationRunner {
         );
 
         self.cx.needs_refresh(Entity::root());
+
+        Ok(())
+    }
+
+    /// Goes back to the size and scale from before the app's request, if it's that resize which
+    /// failed, and redraws the window at its previous size.
+    pub fn resize_failed(&mut self) {
+        if let Some((inner_size, user_scale_factor)) = self.size_before_request.take() {
+            self.window_description.inner_size = inner_size;
+            self.window_description.user_scale_factor = user_scale_factor;
+            // The window size is kept relative to the scale, so it has to be set again too.
+            self.cx.set_scale_factor(self.window_scale_factor * user_scale_factor);
+            self.cx.set_window_size(
+                Entity::root(),
+                self.surface.width() as f32,
+                self.surface.height() as f32,
+            );
+            self.cx.needs_refresh(Entity::root());
+        }
+
+        self.mark_damaged();
+        self.request_redraw();
     }
 
     pub fn handle_idle(&mut self, on_idle: &Option<Box<dyn Fn(&mut Context) + Send>>) {
@@ -769,6 +825,21 @@ impl ApplicationRunner {
             _ => baseview::EventStatus::Ignored,
         }
     }
+}
+
+/// Whether a resize to `requested` is over once `Window::resize` has returned and the window is
+/// `actual`, so it can't fail any more.
+///
+/// On macOS and Windows it always is, even if the platform rounded the size or kept the old one.
+/// On X11 (`is_async`) the window still has its old size, so the resize is only over if that's the
+/// size asked for, in pixels. baseview doesn't resize the window then, and no `resized` follows
+/// for it, though one still can for an earlier resize.
+fn resize_finished(
+    requested: LogicalSize<f64>,
+    actual: baseview::WindowSize,
+    is_async: bool,
+) -> bool {
+    !is_async || requested.to_physical::<u32>(actual.scale_factor) == actual.physical
 }
 
 /// Returns true if the provided event should cause an [`Application`] to
@@ -1023,6 +1094,38 @@ mod tests {
                 (root, drag(Leave, at(18.0))),
             ]
         );
+    }
+
+    #[test]
+    fn a_resize_is_finished_unless_x11_still_has_to_apply_it() {
+        let window = |width, height, scale_factor| {
+            let physical = baseview::dpi::PhysicalSize::new(width, height);
+            baseview::WindowSize::from_physical(physical, scale_factor)
+        };
+        let desc = |width, height, user_scale| {
+            WindowDescription::new()
+                .with_inner_size(width, height)
+                .with_max_inner_size(800, 600)
+                .with_scale_factor(user_scale)
+        };
+        let parented = |desc: WindowDescription| user_scaled_size(&desc, true);
+        let standalone = |desc: WindowDescription| user_scaled_size(&desc, false);
+
+        for (requested, actual, on_x11) in [
+            // The same size, from a different inner size and user scale.
+            (parented(desc(400, 300, 2.0)), window(800, 600, 1.0), true),
+            (parented(desc(400, 300, 2.0)), window(1200, 900, 1.5), true),
+            // The same size after clamping, and after rounding 601.5x451.5 to whole pixels.
+            (standalone(desc(1000, 700, 1.0)), window(800, 600, 1.0), true),
+            (parented(desc(401, 301, 1.0)), window(602, 452, 1.5), true),
+            // Still the old size, in both directions or just one.
+            (parented(desc(400, 300, 1.0)), window(800, 600, 1.0), false),
+            (parented(desc(400, 600, 1.0)), window(800, 600, 1.0), false),
+            (parented(desc(800, 300, 1.0)), window(800, 600, 1.0), false),
+        ] {
+            assert_eq!(resize_finished(requested, actual, true), on_x11, "{requested:?}, X11");
+            assert!(resize_finished(requested, actual, false), "{requested:?}, not X11");
+        }
     }
 
     #[test]
