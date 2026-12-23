@@ -162,6 +162,8 @@ pub struct Context {
     pub(crate) next_event_id: usize,
     pub(crate) timers: Vec<TimerState>,
     pub(crate) running_timers: BinaryHeap<TimerState>,
+    pub(crate) wheel_timer: Option<Timer>,
+    pub(crate) active_wheel_scrolls: HashSet<Entity>,
     pub tree_updates: Vec<Option<accesskit::TreeUpdate>>,
     pub(crate) listeners:
         HashMap<Entity, Box<dyn Fn(&mut dyn ViewHandler, &mut EventContext, &mut Event)>>,
@@ -277,6 +279,8 @@ impl Context {
             next_event_id: 0,
             timers: Vec::new(),
             running_timers: BinaryHeap::new(),
+            wheel_timer: None,
+            active_wheel_scrolls: HashSet::new(),
             tree_updates: Vec::new(),
             listeners: HashMap::default(),
             global_listeners: Vec::new(),
@@ -697,13 +701,19 @@ impl Context {
             let mut stopped_timers = Vec::new();
 
             for timer in self.running_timers.iter() {
-                if timer.entity == *entity {
+                if timer.entity == *entity && Some(timer.id) != self.wheel_timer {
                     stopped_timers.push(timer.id);
                 }
             }
 
             for timer in stopped_timers {
                 self.stop_timer(timer);
+            }
+
+            if self.active_wheel_scrolls.remove(entity) && self.active_wheel_scrolls.is_empty() {
+                if let Some(timer) = self.wheel_timer {
+                    self.stop_timer(timer);
+                }
             }
 
             let window_entity = if self.tree.is_window(*entity) {

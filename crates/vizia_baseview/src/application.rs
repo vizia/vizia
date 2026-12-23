@@ -579,27 +579,10 @@ impl ApplicationRunner {
                 baseview::MouseEvent::WheelScrolled { delta, modifiers } => {
                     update_modifiers(modifiers);
 
-                    let (lines_x, lines_y) = match delta {
-                        baseview::ScrollDelta::Lines { x, y } => (x, y),
-                        baseview::ScrollDelta::Pixels { x, y } => (
-                            if x < 0.0 {
-                                -1.0
-                            } else if x > 1.0 {
-                                1.0
-                            } else {
-                                0.0
-                            },
-                            if y < 0.0 {
-                                -1.0
-                            } else if y > 1.0 {
-                                1.0
-                            } else {
-                                0.0
-                            },
-                        ),
-                    };
-
-                    self.cx.emit_origin(WindowEvent::MouseScroll(lines_x, lines_y));
+                    self.cx.emit_origin(translate_scroll_delta(
+                        delta,
+                        self.window_scale_factor as f32,
+                    ));
                 }
 
                 baseview::MouseEvent::CursorEntered => {
@@ -872,6 +855,16 @@ fn handle_file_drag(cx: &mut BackendContext, event: baseview::MouseEvent) {
     }
 }
 
+fn translate_scroll_delta(delta: baseview::ScrollDelta, window_scale: f32) -> WindowEvent {
+    match delta {
+        baseview::ScrollDelta::Lines { x, y } => WindowEvent::MouseScroll(x, y),
+        // Baseview 0.4 forwards AppKit points. ScrollView measures overflow in physical pixels.
+        baseview::ScrollDelta::Pixels { x, y } => {
+            WindowEvent::MouseScrollPixels(x * window_scale, y * window_scale)
+        }
+    }
+}
+
 fn translate_mouse_button(button: baseview::MouseButton) -> MouseButton {
     match button {
         baseview::MouseButton::Left => MouseButton::Left,
@@ -928,6 +921,25 @@ fn translate_mouse_cursor(icon: CursorIcon) -> baseview::MouseCursor {
 mod tests {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn wheel_deltas_keep_their_units_and_precision() {
+        let lines = baseview::ScrollDelta::Lines { x: 0.125, y: -0.125 };
+        assert!(matches!(
+            translate_scroll_delta(lines, 2.0),
+            WindowEvent::MouseScroll(0.125, -0.125)
+        ));
+
+        let pixels = baseview::ScrollDelta::Pixels { x: -2.75, y: 0.5 };
+        assert!(matches!(
+            translate_scroll_delta(pixels, 1.0),
+            WindowEvent::MouseScrollPixels(-2.75, 0.5)
+        ));
+        assert!(matches!(
+            translate_scroll_delta(pixels, 2.0),
+            WindowEvent::MouseScrollPixels(-5.5, 1.0)
+        ));
+    }
 
     #[test]
     fn window_focus_changes_reach_the_root_in_order() {
