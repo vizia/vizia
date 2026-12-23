@@ -6,6 +6,9 @@ resizable-handle-name = Resize
 ## Chip
 chip-close-name = Remove
 
+## Select
+select-clear-name = Clear selection
+
 ## Tab view
 tab-close-name = Close
 

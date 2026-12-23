@@ -53,54 +53,60 @@ impl Badge {
         let direction = cx.environment().direction;
         let combined = Memo::new(move |_| (placement.get(), direction.get()));
 
-        Self { placement }.build(cx, content).bind(combined, move |mut handle| {
-            let (raw_placement, env_dir) = combined.get();
-            // Prefer the per-entity computed direction (set via CSS or a direction modifier)
-            // so a user can override direction on a specific badge without changing the global
-            // setting. Fall back to env_dir to stay reactive on global direction changes.
-            let entity = handle.entity();
-            let dir = handle.cx.style.direction.get(entity).copied().unwrap_or(env_dir);
-            let placement =
-                if dir == Direction::RightToLeft { raw_placement.flip_h() } else { raw_placement };
+        Self { placement }.build(cx, content).control_size(ControlSize::Medium).bind(
+            combined,
+            move |mut handle| {
+                let (raw_placement, env_dir) = combined.get();
+                // Prefer the per-entity computed direction (set via CSS or a direction modifier)
+                // so a user can override direction on a specific badge without changing the global
+                // setting. Fall back to env_dir to stay reactive on global direction changes.
+                let entity = handle.entity();
+                let dir = handle.cx.style.direction.get(entity).copied().unwrap_or(env_dir);
+                let placement = if dir == Direction::RightToLeft {
+                    raw_placement.flip_h()
+                } else {
+                    raw_placement
+                };
 
-            let (t, b) = match placement {
-                BadgePlacement::TopLeft | BadgePlacement::TopRight => {
-                    (Stretch(1.0), Percentage(85.35))
-                }
-                BadgePlacement::Top => (Stretch(1.0), Percentage(100.0)),
-                BadgePlacement::Bottom => (Percentage(100.0), Stretch(1.0)),
-                BadgePlacement::BottomLeft | BadgePlacement::BottomRight => {
-                    (Percentage(85.35), Stretch(1.0))
-                }
-                BadgePlacement::Left | BadgePlacement::Right => (Stretch(1.0), Stretch(1.0)),
-            };
+                let (t, b) = match placement {
+                    BadgePlacement::TopLeft | BadgePlacement::TopRight => {
+                        (Stretch(1.0), Percentage(85.35))
+                    }
+                    BadgePlacement::Top => (Stretch(1.0), Percentage(100.0)),
+                    BadgePlacement::Bottom => (Percentage(100.0), Stretch(1.0)),
+                    BadgePlacement::BottomLeft | BadgePlacement::BottomRight => {
+                        (Percentage(85.35), Stretch(1.0))
+                    }
+                    BadgePlacement::Left | BadgePlacement::Right => (Stretch(1.0), Stretch(1.0)),
+                };
 
-            let (l, r) = match placement {
-                BadgePlacement::TopLeft | BadgePlacement::BottomLeft => {
-                    (Stretch(1.0), Percentage(85.35))
-                }
-                BadgePlacement::TopRight | BadgePlacement::BottomRight => {
-                    (Percentage(85.35), Stretch(1.0))
-                }
-                BadgePlacement::Left => (Stretch(1.0), Percentage(100.0)),
-                BadgePlacement::Right => (Percentage(100.0), Stretch(1.0)),
-                BadgePlacement::Top | BadgePlacement::Bottom => (Stretch(1.0), Stretch(1.0)),
-            };
+                let (l, r) = match placement {
+                    BadgePlacement::TopLeft | BadgePlacement::BottomLeft => {
+                        (Stretch(1.0), Percentage(85.35))
+                    }
+                    BadgePlacement::TopRight | BadgePlacement::BottomRight => {
+                        (Percentage(85.35), Stretch(1.0))
+                    }
+                    BadgePlacement::Left => (Stretch(1.0), Percentage(100.0)),
+                    BadgePlacement::Right => (Percentage(100.0), Stretch(1.0)),
+                    BadgePlacement::Top | BadgePlacement::Bottom => (Stretch(1.0), Stretch(1.0)),
+                };
 
-            handle = handle.top(t).bottom(b).left(l).right(r);
+                handle = handle.top(t).bottom(b).left(l).right(r);
 
-            let translate = match placement {
-                BadgePlacement::TopLeft => (Percentage(50.0), Percentage(50.0)),
-                BadgePlacement::Top => (Percentage(0.0), Percentage(50.0)),
-                BadgePlacement::TopRight => (Percentage(-50.0), Percentage(50.0)),
-                BadgePlacement::BottomLeft => (Percentage(50.0), Percentage(-50.0)),
-                BadgePlacement::Bottom => (Percentage(0.0), Percentage(-50.0)),
-                BadgePlacement::BottomRight => (Percentage(-50.0), Percentage(-50.0)),
-                BadgePlacement::Left => (Percentage(50.0), Percentage(0.0)),
-                BadgePlacement::Right => (Percentage(-50.0), Percentage(0.0)),
-            };
-            handle.translate(translate);
-        })
+                let translate = match placement {
+                    BadgePlacement::TopLeft => (Percentage(50.0), Percentage(50.0)),
+                    BadgePlacement::Top => (Percentage(0.0), Percentage(50.0)),
+                    BadgePlacement::TopRight => (Percentage(-50.0), Percentage(50.0)),
+                    BadgePlacement::BottomLeft => (Percentage(50.0), Percentage(-50.0)),
+                    BadgePlacement::Bottom => (Percentage(0.0), Percentage(-50.0)),
+                    BadgePlacement::BottomRight => (Percentage(-50.0), Percentage(-50.0)),
+                    BadgePlacement::Left => (Percentage(50.0), Percentage(0.0)),
+                    BadgePlacement::Right => (Percentage(-50.0), Percentage(0.0)),
+                };
+                handle.translate(translate);
+            },
+        )
     }
 
     /// Creates an empty badge.
@@ -146,6 +152,48 @@ impl View for Badge {
     }
 }
 
+impl ControlModifiers for Handle<'_, Badge> {
+    fn control_size<U: Into<ControlSize> + Clone + 'static>(
+        self,
+        size: impl Res<U> + 'static,
+    ) -> Self {
+        crate::modifiers::bind_control_size(self, size)
+    }
+}
+
+/// Modifiers for attaching a [Badge] to a view.
+pub trait BadgeModifiers: Sized {
+    /// Adds a badge to the view.
+    ///
+    /// ```
+    /// # use vizia_core::prelude::*;
+    /// # let cx = &mut Context::default();
+    /// Button::new(cx, |cx| Label::new(cx, "Inbox"))
+    ///     .badge(|cx| Badge::new(cx, |cx| Label::new(cx, "2")));
+    /// ```
+    fn badge<F>(self, content: F) -> Self
+    where
+        F: FnOnce(&mut Context) -> Handle<'_, Badge>;
+}
+
+impl<V> BadgeModifiers for Handle<'_, V>
+where
+    V: View,
+{
+    fn badge<F>(mut self, content: F) -> Self
+    where
+        F: FnOnce(&mut Context) -> Handle<'_, Badge>,
+    {
+        let entity = self.entity();
+
+        self.context().with_current(entity, |cx| {
+            (content)(cx).hoverable(false);
+        });
+
+        self
+    }
+}
+
 impl Handle<'_, Badge> {
     /// Sets the placement of a badge relative to its parent. Accepts a value or signal of type [BadgePlacement].
     pub fn placement<U: Into<BadgePlacement> + Clone + 'static>(
@@ -160,5 +208,32 @@ impl Handle<'_, Badge> {
                 badge.placement.set(converted);
             });
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attached_badges_are_not_hoverable() {
+        let mut cx = Context::default();
+        let host = Button::new(&mut cx, |cx| Label::new(cx, "Inbox"))
+            .badge(|cx| Badge::new(cx, |cx| Label::new(cx, "2")))
+            .entity();
+        let badge = host.branch_iter(&cx.tree).find(|entity| {
+            cx.views
+                .get(entity)
+                .and_then(|view| view.element())
+                .is_some_and(|element| element == "badge")
+        });
+
+        let badge = badge.unwrap();
+        assert!(
+            !cx.style
+                .abilities
+                .get(badge)
+                .is_some_and(|abilities| abilities.contains(Abilities::HOVERABLE))
+        );
     }
 }

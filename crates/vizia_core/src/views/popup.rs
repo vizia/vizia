@@ -504,18 +504,31 @@ impl PopoverModifiers for Handle<'_, Popover> {
     where
         F: 'static + Fn(&mut EventContext),
     {
+        self.on_blur_filtered(f, |_| false)
+    }
+}
+
+impl Handle<'_, Popover> {
+    pub(crate) fn on_blur_filtered<F, E>(self, f: F, is_exempt: E) -> Self
+    where
+        F: 'static + Fn(&mut EventContext),
+        E: 'static + Fn(&EventContext) -> bool,
+    {
         let focus_event = Arc::new(f);
+        let is_exempt = Arc::new(is_exempt);
         let popover = self.modify(|popover: &mut Popover| {
             popover.on_blur = Some(focus_event.clone());
         });
         let focus_event = focus_event.clone();
+        let is_exempt = is_exempt.clone();
         popover.cx.with_current(popover.entity, |cx| {
             cx.add_listener(move |_: &mut Popover, cx, event| {
                 event.map(|window_event, meta| match window_event {
                     WindowEvent::MouseDown(_) => {
                         if meta.origin != cx.current() {
                             // Check if the mouse was pressed outside of any descendants
-                            if !cx.hovered.is_descendant_of(cx.tree, cx.current) {
+                            if !cx.hovered.is_descendant_of(cx.tree, cx.current) && !(is_exempt)(cx)
+                            {
                                 (focus_event)(cx);
                                 meta.consume();
                             }

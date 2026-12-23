@@ -7,7 +7,10 @@ use std::{
 use vizia_reactive::{Scope, SignalGet, SignalWith, UpdaterEffect};
 
 use crate::prelude::*;
-use crate::{binding::BindingHandler, context::SIGNAL_REBUILDS, context::SignalRebuild};
+use crate::{
+    binding::BindingHandler,
+    context::{SIGNAL_REBUILDS, SignalRebuild},
+};
 
 /// Represents how items can be selected in a list.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +100,8 @@ pub struct List {
     type_ahead_last_input: Option<Instant>,
     /// Maximum elapsed time before resetting type-ahead buffer.
     type_ahead_timeout: Duration,
+    /// Whether the next focus-in should preserve focus across an item rebuild.
+    preserve_focus_on_focus_in: bool,
 }
 
 /// A binding handler that manages list item entities for a [List].
@@ -144,6 +149,153 @@ struct CustomListItemsBinding<T: 'static> {
     /// Previous values, used for value-based diffing.
     prev_values: Vec<T>,
     scope: Scope,
+}
+
+struct GroupedListItemsBinding<L: 'static, T: 'static> {
+    entity: Entity,
+    list_entity: Entity,
+    groups: Signal<Vec<SelectGroup<L, T>>>,
+    selection: Signal<BTreeSet<usize>>,
+    focused: Signal<Option<usize>>,
+    focus_visibility: Signal<bool>,
+    item_role: Signal<Role>,
+    item_content: Rc<dyn Fn(&mut Context, usize, Signal<T>)>,
+    scope: Scope,
+    content_scope: Scope,
+}
+
+impl<L, T> GroupedListItemsBinding<L, T>
+where
+    L: ToStringLocalized + Clone + PartialEq + 'static,
+    T: ToStringLocalized + Clone + PartialEq + 'static,
+{
+    #[allow(clippy::too_many_arguments)]
+    fn create(
+        cx: &mut Context,
+        list_entity: Entity,
+        groups: Signal<Vec<SelectGroup<L, T>>>,
+        selection: Signal<BTreeSet<usize>>,
+        focused: Signal<Option<usize>>,
+        focus_visibility: Signal<bool>,
+        item_role: Signal<Role>,
+        item_content: Rc<dyn Fn(&mut Context, usize, Signal<T>)>,
+    ) {
+        let entity = cx.entity_manager.create();
+        let context_id = cx.context_id;
+        cx.tree.add(entity, cx.current()).expect("Failed to add to tree");
+        cx.tree.set_ignored(entity, true);
+        let scope = Scope::current().create_child();
+        let content_scope = scope.create_child();
+        scope.enter(|| {
+            UpdaterEffect::new(
+                move || groups.get(),
+                move |_| {
+                    SIGNAL_REBUILDS.with_borrow_mut(|set| {
+                        set.insert(SignalRebuild { context_id, entity });
+                    });
+                },
+            );
+        });
+        let binding = Self {
+            entity,
+            list_entity,
+            groups,
+            selection,
+            focused,
+            focus_visibility,
+            item_role,
+            item_content,
+            scope,
+            content_scope,
+        };
+        binding.build_content(cx);
+        cx.bindings.insert(entity, Box::new(binding));
+        let _: Handle<Self> =
+            Handle { current: entity, entity, p: Default::default(), cx }.ignore();
+    }
+
+    fn build_content(&self, cx: &mut Context) {
+        let groups = self.groups.get();
+        let count = groups.iter().map(|group| group.options.len()).sum();
+        if let Some(view) = cx.views.get_mut(&self.list_entity)
+            && let Some(list) = view.downcast_mut::<List>()
+        {
+            list.num_items = count;
+            list.normalize_selection_state();
+        }
+
+        self.content_scope.enter(|| {
+            cx.with_current(self.entity, |cx| {
+                let mut index = 0;
+                let mut has_group = false;
+                for group in groups.into_iter().filter(|group| !group.options.is_empty()) {
+                    if has_group {
+                        Divider::horizontal(cx).hidden(true).class("select-group-divider");
+                    }
+                    has_group = true;
+                    let label = Signal::new(group.label);
+                    let group_handle = VStack::new(cx, |cx| {
+                        let label_id = format!("{}-label", cx.current());
+                        super::select::select_label(cx, label)
+                            .id(label_id)
+                            .class("select-group-label");
+                        for item in group.options {
+                            let item = Signal::new(item);
+                            let item_content = self.item_content.clone();
+                            ListItem::with_role(
+                                cx,
+                                index,
+                                item,
+                                self.selection,
+                                self.focused,
+                                self.focus_visibility,
+                                self.item_role,
+                                move |cx, index, item| item_content(cx, index, item),
+                            );
+                            index += 1;
+                        }
+                    })
+                    .class("select-group")
+                    .height(Auto)
+                    .role(Role::Group);
+                    let label_id = format!("{}-label", group_handle.entity());
+                    group_handle.labeled_by(label_id);
+                }
+            });
+        });
+    }
+}
+
+impl<L, T> BindingHandler for GroupedListItemsBinding<L, T>
+where
+    L: ToStringLocalized + Clone + PartialEq + 'static,
+    T: ToStringLocalized + Clone + PartialEq + 'static,
+{
+    fn update(&mut self, cx: &mut Context) {
+        // Keep focus inside the popup while the focused option is rebuilt.
+        if cx.focused.is_descendant_of(&cx.tree, self.list_entity)
+            && cx.style.role.get(cx.focused) == Some(&Role::ListBoxOption)
+        {
+            if let Some(view) = cx.views.get_mut(&self.list_entity)
+                && let Some(list) = view.downcast_mut::<List>()
+            {
+                list.preserve_focus_on_focus_in = true;
+            }
+            cx.with_current(self.list_entity, |cx| cx.focus());
+        }
+        cx.remove_children(self.entity);
+        let previous_scope = std::mem::replace(&mut self.content_scope, self.scope.create_child());
+        self.build_content(cx);
+        previous_scope.dispose();
+    }
+
+    fn remove(&self, _cx: &mut Context) {
+        self.scope.dispose();
+    }
+
+    fn debug(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("GroupedListItemsBinding")
+    }
 }
 
 impl<T: PartialEq + Clone + 'static> ListItemsBinding<T> {
@@ -599,6 +751,63 @@ impl List {
         T: PartialEq + Clone + 'static,
     {
         let content: Rc<dyn Fn(&mut Context, usize, Signal<T>)> = Rc::new(item_content);
+        Self::new_with_items(
+            cx,
+            move |cx, list_entity, selection, focused, focus_visibility, item_role| {
+                let list_signal = list.to_signal(cx);
+                ListItemsBinding::create(
+                    cx,
+                    list_entity,
+                    list_signal,
+                    selection,
+                    focused,
+                    focus_visibility,
+                    item_role,
+                    content.clone(),
+                );
+            },
+        )
+    }
+
+    pub(crate) fn new_grouped<L, T>(
+        cx: &mut Context,
+        groups: Signal<Vec<SelectGroup<L, T>>>,
+        item_content: impl 'static + Fn(&mut Context, usize, Signal<T>),
+    ) -> Handle<Self>
+    where
+        L: ToStringLocalized + Clone + PartialEq + 'static,
+        T: ToStringLocalized + Clone + PartialEq + 'static,
+    {
+        let item_content = Rc::new(item_content);
+        Self::new_with_items(
+            cx,
+            move |cx, list_entity, selection, focused, focus_visibility, item_role| {
+                GroupedListItemsBinding::create(
+                    cx,
+                    list_entity,
+                    groups,
+                    selection,
+                    focused,
+                    focus_visibility,
+                    item_role,
+                    item_content.clone(),
+                );
+            },
+        )
+    }
+
+    fn new_with_items(
+        cx: &mut Context,
+        build_items: impl 'static
+        + FnOnce(
+            &mut Context,
+            Entity,
+            Signal<BTreeSet<usize>>,
+            Signal<Option<usize>>,
+            Signal<bool>,
+            Signal<Role>,
+        ),
+    ) -> Handle<Self> {
         let selection = Signal::new(BTreeSet::default());
         let selectable = Signal::new(Selectable::None);
         let focused = Signal::new(None);
@@ -640,6 +849,7 @@ impl List {
             type_ahead_buffer: String::new(),
             type_ahead_last_input: None,
             type_ahead_timeout: Duration::from_millis(1000),
+            preserve_focus_on_focus_in: false,
         }
         .build(cx, move |cx| {
             let list_entity = cx.current();
@@ -718,18 +928,8 @@ impl List {
                 }
             });
 
-            let list_signal = list.to_signal(cx);
             ScrollView::new(cx, move |cx| {
-                ListItemsBinding::create(
-                    cx,
-                    list_entity,
-                    list_signal,
-                    selection,
-                    focused,
-                    focus_visibility,
-                    item_role,
-                    content.clone(),
-                );
+                build_items(cx, list_entity, selection, focused, focus_visibility, item_role);
             })
             .keyboard_scrollable(false)
             .show_horizontal_scrollbar(show_horizontal_scrollbar)
@@ -836,6 +1036,7 @@ impl List {
             type_ahead_buffer: String::new(),
             type_ahead_last_input: None,
             type_ahead_timeout: Duration::from_millis(1000),
+            preserve_focus_on_focus_in: false,
         }
         .build(cx, move |cx| {
             let list_entity = cx.current();
@@ -956,6 +1157,10 @@ impl View for List {
                 }
 
                 WindowEvent::FocusIn if meta.target == cx.current() => {
+                    if std::mem::take(&mut self.preserve_focus_on_focus_in) {
+                        return;
+                    }
+
                     // Focus events originating at root are generated by keyboard navigation
                     // (e.g. Tab/Shift+Tab), so preserve visible focus in that case.
                     if meta.origin == Entity::root() {
