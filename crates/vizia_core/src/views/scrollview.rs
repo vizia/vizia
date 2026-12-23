@@ -115,7 +115,6 @@ pub struct ScrollView {
     smooth_scroll: bool,
     wheel_x: WheelScroll,
     wheel_y: WheelScroll,
-    wheel_timer: Option<Timer>,
     last_tick: Option<Instant>,
 }
 
@@ -201,7 +200,6 @@ impl ScrollView {
             smooth_scroll: false,
             wheel_x: WheelScroll::default(),
             wheel_y: WheelScroll::default(),
-            wheel_timer: None,
             last_tick: None,
         }
         .build(cx, move |cx| {
@@ -284,20 +282,38 @@ impl ScrollView {
     }
 
     fn update_wheel_timer(&mut self, cx: &mut EventContext) {
+        let entity = cx.current();
         if self.wheel_x.pending() || self.wheel_y.pending() {
             if self.last_tick.is_none() {
-                let timer = *self.wheel_timer.get_or_insert_with(|| {
-                    cx.add_timer(Duration::from_millis(8), None, |cx, action| {
-                        if matches!(action, TimerAction::Tick(_)) {
-                            cx.emit_to(cx.current(), WheelTick);
-                        }
-                    })
-                });
                 self.last_tick = Some(Instant::now());
-                cx.start_timer(timer);
+                if cx.active_wheel_scrolls.insert(entity) && cx.active_wheel_scrolls.len() == 1 {
+                    let timer = match *cx.wheel_timer {
+                        Some(timer) => timer,
+                        None => {
+                            let timer =
+                                cx.add_timer(Duration::from_millis(8), None, |cx, action| {
+                                    if matches!(action, TimerAction::Tick(_)) {
+                                        let entities: Vec<Entity> =
+                                            cx.active_wheel_scrolls.iter().copied().collect();
+                                        for entity in entities {
+                                            cx.emit_to(entity, WheelTick);
+                                        }
+                                    }
+                                });
+                            *cx.wheel_timer = Some(timer);
+                            timer
+                        }
+                    };
+                    cx.start_timer(timer);
+                }
             }
-        } else if self.last_tick.take().is_some() {
-            cx.stop_timer(self.wheel_timer.unwrap());
+        } else if self.last_tick.take().is_some()
+            && cx.active_wheel_scrolls.remove(&entity)
+            && cx.active_wheel_scrolls.is_empty()
+        {
+            if let Some(timer) = *cx.wheel_timer {
+                cx.stop_timer(timer);
+            }
         }
     }
 
@@ -721,22 +737,25 @@ impl View for ScrollView {
                 self.cancel_wheel(cx);
                 cx.set_active(true);
                 let (x, y) = if cx.modifiers.shift() { (-*y, -*x) } else { (-*x, -*y) };
+                let (width, height) = self.overflow();
+                let mut scrolled = false;
 
-                if x != 0.0 && self.inner_width.get() > self.container_width.get() {
-                    let negative_space = self.inner_width.get() - self.container_width.get();
-                    if negative_space != 0.0 {
-                        let logical_delta = x / negative_space;
-                        cx.emit(ScrollEvent::ScrollX(logical_delta));
-                    }
+                if x != 0.0 && width > 0.0 {
+                    self.scroll_x.set((self.scroll_x.get() + x / width).clamp(0.0, 1.0));
                     meta.consume();
+                    scrolled = true;
                 }
-                if y != 0.0 && self.inner_height.get() > self.container_height.get() {
-                    let negative_space = self.inner_height.get() - self.container_height.get();
-                    if negative_space != 0.0 {
-                        let logical_delta = y / negative_space;
-                        cx.emit(ScrollEvent::ScrollY(logical_delta));
-                    }
+                if y != 0.0 && height > 0.0 {
+                    self.scroll_y.set((self.scroll_y.get() + y / height).clamp(0.0, 1.0));
                     meta.consume();
+                    scrolled = true;
+                }
+                if scrolled {
+                    let current = cx.current();
+                    cx.style.needs_access_update(current);
+                    if let Some(callback) = &self.on_scroll {
+                        (callback)(cx, self.scroll_x.get(), self.scroll_y.get());
+                    }
                 }
             }
 
@@ -1032,8 +1051,8 @@ mod tests {
 
         cx.emit_to(entity, WindowEvent::MouseScroll(0.0, -0.125));
         frame(&mut cx);
+        let timer = cx.wheel_timer.unwrap();
         let view = cx.views.get_mut(&entity).unwrap().downcast_mut::<ScrollView>().unwrap();
-        let timer = view.wheel_timer.unwrap();
         let started = view.last_tick;
         assert_eq!(view.scroll_y.get(), 0.0);
         assert!(cx.timer_is_running(timer));
@@ -1056,6 +1075,84 @@ mod tests {
         frame(&mut cx);
         assert!(!cx.timer_is_running(timer));
         assert!((reported_scroll_y(&cx, entity).unwrap().0 - 59.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn removing_smooth_scrollviews_keeps_timer_registry_bounded() {
+        let mut cx = Context::default();
+        cx.windows.insert(Entity::root(), WindowState::default());
+        let initial_timers = cx.timers.len();
+
+        let make_scrollview = |cx: &mut Context| {
+            // EventManager::flush_events leaves cx.current on the last event target,
+            // so build each new ScrollView under the root entity after removals.
+            let entity = cx.with_current(Entity::root(), |cx| {
+                ScrollView::new(cx, |_| {}).smooth_scroll(true).entity()
+            });
+            let view = cx.views.get_mut(&entity).unwrap().downcast_mut::<ScrollView>().unwrap();
+            view.inner_height.set(1000.0);
+            view.container_height.set(100.0);
+            entity
+        };
+
+        for _ in 0..5 {
+            let entity = make_scrollview(&mut cx);
+            cx.hovered = entity;
+            cx.emit_to(entity, WindowEvent::MouseScroll(0.0, -1.0));
+            frame(&mut cx);
+            let timer = cx.wheel_timer.unwrap();
+            assert!(cx.timer_is_running(timer));
+            assert_eq!(cx.timers.len(), initial_timers + 1);
+            assert_eq!(cx.active_wheel_scrolls.len(), 1);
+
+            cx.remove(entity);
+            assert!(cx.active_wheel_scrolls.is_empty());
+            assert!(!cx.timer_is_running(timer));
+        }
+
+        // Removing the view that started the shared timer must not stop another active view.
+        let first = make_scrollview(&mut cx);
+        let second = make_scrollview(&mut cx);
+        cx.emit_to(first, WindowEvent::MouseScroll(0.0, -1.0));
+        cx.emit_to(second, WindowEvent::MouseScroll(0.0, -1.0));
+        frame(&mut cx);
+        let timer = cx.wheel_timer.unwrap();
+        assert_eq!(cx.timers.len(), initial_timers + 1);
+        assert_eq!(cx.active_wheel_scrolls.len(), 2);
+
+        cx.remove(first);
+        assert!(cx.timer_is_running(timer));
+        assert_eq!(cx.active_wheel_scrolls.len(), 1);
+
+        let view = cx.views.get_mut(&second).unwrap().downcast_mut::<ScrollView>().unwrap();
+        view.last_tick = Some(Instant::now() - Duration::from_secs(1));
+        cx.emit_to(second, WheelTick);
+        frame(&mut cx);
+        assert!(!cx.timer_is_running(timer));
+        assert!(cx.active_wheel_scrolls.is_empty());
+        assert!((reported_scroll_y(&cx, second).unwrap().0 - 60.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn pixel_input_before_line_input_in_one_flush_keeps_wheel_animation() {
+        let (mut cx, entity, _) = accessible_scrollview();
+        let view = cx.views.get_mut(&entity).unwrap().downcast_mut::<ScrollView>().unwrap();
+        view.smooth_scroll = true;
+
+        cx.emit_to(entity, WindowEvent::MouseScrollPixels(0.0, -10.0));
+        cx.emit_to(entity, WindowEvent::MouseScroll(0.0, -1.0));
+        frame(&mut cx);
+
+        let timer = cx.wheel_timer.unwrap();
+        assert!(cx.timer_is_running(timer));
+        let view = cx.views.get_mut(&entity).unwrap().downcast_mut::<ScrollView>().unwrap();
+        assert!((view.scroll_y.get() * 900.0 - 10.0).abs() < 1e-3);
+        view.last_tick = Some(Instant::now() - Duration::from_secs(1));
+        cx.emit_to(entity, WheelTick);
+        frame(&mut cx);
+
+        assert!(!cx.timer_is_running(timer));
+        assert!((reported_scroll_y(&cx, entity).unwrap().0 - 70.0).abs() < 1e-3);
     }
 
     #[test]
