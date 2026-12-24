@@ -51,49 +51,49 @@ impl Node for Entity {
 
     fn left(&self, store: &Self::Store) -> Option<morphorm::Units> {
         store.left.get_resolved(*self, &store.custom_units_props).map(|l| match l {
-            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(val)),
+            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(*self, val)),
             t => t,
         })
     }
 
     fn right(&self, store: &Self::Store) -> Option<morphorm::Units> {
         store.right.get_resolved(*self, &store.custom_units_props).map(|r| match r {
-            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(val)),
+            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(*self, val)),
             t => t,
         })
     }
 
     fn top(&self, store: &Self::Store) -> Option<morphorm::Units> {
         store.top.get_resolved(*self, &store.custom_units_props).map(|t| match t {
-            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(val)),
+            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(*self, val)),
             t => t,
         })
     }
 
     fn bottom(&self, store: &Self::Store) -> Option<morphorm::Units> {
         store.bottom.get_resolved(*self, &store.custom_units_props).map(|b| match b {
-            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(val)),
+            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(*self, val)),
             t => t,
         })
     }
 
     fn width(&self, store: &Self::Store) -> Option<morphorm::Units> {
         store.width.get_resolved(*self, &store.custom_units_props).map(|w| match w {
-            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(val)),
+            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(*self, val)),
             t => t,
         })
     }
 
     fn min_width(&self, store: &Self::Store) -> Option<morphorm::Units> {
         store.min_width.get_resolved(*self, &store.custom_units_props).map(|w| match w {
-            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(val)),
+            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(*self, val)),
             t => t,
         })
     }
 
     fn max_width(&self, store: &Self::Store) -> Option<morphorm::Units> {
         store.max_width.get_resolved(*self, &store.custom_units_props).map(|w| match w {
-            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(val)),
+            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(*self, val)),
             t => t,
         })
     }
@@ -110,16 +110,16 @@ impl Node for Entity {
             // let max_width = if let Some(width) = width {
             //     let padding_left =
             //         store.padding_left.get(*self).cloned().unwrap_or_default().to_px(width, 0.0)
-            //             * store.scale_factor();
+            //             * store.scale_factor(*self);
             //     let padding_right =
             //         store.padding_right.get(*self).cloned().unwrap_or_default().to_px(width, 0.0)
-            //             * store.scale_factor();
+            //             * store.scale_factor(*self);
             //     let border_width = store
             //         .border_width
             //         .get(*self)
             //         .cloned()
             //         .unwrap_or_default()
-            //         .to_pixels(0.0, store.scale_factor());
+            //         .to_pixels(0.0, store.scale_factor(*self));
 
             //     width.ceil() - padding_left - padding_right - border_width - border_width
             // } else {
@@ -153,21 +153,21 @@ impl Node for Entity {
 
             // shrink the bounding box based on pixel values
             if let Pixels(val) = padding_left {
-                let val = val * store.scale_factor();
+                let val = val * store.scale_factor(*self);
                 child_space_x += val;
                 p_left += val;
             }
             if let Pixels(val) = padding_right {
-                let val = val * store.scale_factor();
+                let val = val * store.scale_factor(*self);
                 child_space_x += val;
             }
             if let Pixels(val) = padding_top {
-                let val = val * store.scale_factor();
+                let val = val * store.scale_factor(*self);
                 child_space_y += val;
                 p_top += val;
             }
             if let Pixels(val) = padding_bottom {
-                let val = val * store.scale_factor();
+                let val = val * store.scale_factor(*self);
                 child_space_y += val;
             }
 
@@ -177,7 +177,7 @@ impl Node for Entity {
             let min_content_width = if width.is_none() {
                 match store.min_width.get_resolved(*self, &store.custom_units_props) {
                     Some(Pixels(val)) => {
-                        Some((val * store.scale_factor() - child_space_x).max(0.0))
+                        Some((val * store.scale_factor(*self) - child_space_x).max(0.0))
                     }
                     _ => None,
                 }
@@ -265,10 +265,12 @@ impl Node for Entity {
                                     // in physical pixels, so convert here to keep SVG auto sizing
                                     // consistent with raster images on HiDPI displays.
                                     max_width = max_width.max(
-                                        svg.inner().fContainerSize.fWidth * store.scale_factor(),
+                                        svg.inner().fContainerSize.fWidth
+                                            * store.scale_factor(*self),
                                     );
                                     max_height = max_height.max(
-                                        svg.inner().fContainerSize.fHeight * store.scale_factor(),
+                                        svg.inner().fContainerSize.fHeight
+                                            * store.scale_factor(*self),
                                     );
                                 }
 
@@ -313,7 +315,7 @@ impl Node for Entity {
 
     fn height(&self, store: &Self::Store) -> Option<morphorm::Units> {
         store.height.get_resolved(*self, &store.custom_units_props).map(|h| match h {
-            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(val)),
+            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(*self, val)),
             t => t,
         })
     }
@@ -337,56 +339,56 @@ impl Node for Entity {
 
     fn min_height(&self, store: &Self::Store) -> Option<morphorm::Units> {
         store.min_height.get_resolved(*self, &store.custom_units_props).map(|h| match h {
-            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(val)),
+            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(*self, val)),
             t => t,
         })
     }
 
     fn max_height(&self, store: &Self::Store) -> Option<morphorm::Units> {
         store.max_height.get_resolved(*self, &store.custom_units_props).map(|h| match h {
-            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(val)),
+            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(*self, val)),
             t => t,
         })
     }
 
     fn padding_left(&self, store: &Self::Store) -> Option<morphorm::Units> {
         store.padding_left.get_resolved(*self, &store.custom_units_props).map(|l| match l {
-            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(val)),
+            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(*self, val)),
             t => t,
         })
     }
 
     fn padding_right(&self, store: &Self::Store) -> Option<morphorm::Units> {
         store.padding_right.get_resolved(*self, &store.custom_units_props).map(|r| match r {
-            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(val)),
+            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(*self, val)),
             t => t,
         })
     }
 
     fn padding_top(&self, store: &Self::Store) -> Option<morphorm::Units> {
         store.padding_top.get_resolved(*self, &store.custom_units_props).map(|t| match t {
-            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(val)),
+            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(*self, val)),
             t => t,
         })
     }
 
     fn padding_bottom(&self, store: &Self::Store) -> Option<morphorm::Units> {
         store.padding_bottom.get_resolved(*self, &store.custom_units_props).map(|b| match b {
-            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(val)),
+            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(*self, val)),
             t => t,
         })
     }
 
     fn vertical_gap(&self, store: &Self::Store) -> Option<morphorm::Units> {
         store.vertical_gap.get_resolved(*self, &store.custom_units_props).map(|v| match v {
-            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(val)),
+            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(*self, val)),
             t => t,
         })
     }
 
     fn horizontal_gap(&self, store: &Self::Store) -> Option<morphorm::Units> {
         store.horizontal_gap.get_resolved(*self, &store.custom_units_props).map(|v| match v {
-            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(val)),
+            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(*self, val)),
             t => t,
         })
     }
@@ -409,28 +411,28 @@ impl Node for Entity {
 
     fn min_vertical_gap(&self, store: &Self::Store) -> Option<Units> {
         store.min_vertical_gap.get_resolved(*self, &store.custom_units_props).map(|h| match h {
-            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(val)),
+            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(*self, val)),
             t => t,
         })
     }
 
     fn min_horizontal_gap(&self, store: &Self::Store) -> Option<Units> {
         store.min_horizontal_gap.get_resolved(*self, &store.custom_units_props).map(|h| match h {
-            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(val)),
+            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(*self, val)),
             t => t,
         })
     }
 
     fn max_vertical_gap(&self, store: &Self::Store) -> Option<Units> {
         store.max_vertical_gap.get_resolved(*self, &store.custom_units_props).map(|h| match h {
-            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(val)),
+            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(*self, val)),
             t => t,
         })
     }
 
     fn max_horizontal_gap(&self, store: &Self::Store) -> Option<Units> {
         store.max_horizontal_gap.get_resolved(*self, &store.custom_units_props).map(|h| match h {
-            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(val)),
+            Units::Pixels(val) => Units::Pixels(store.logical_to_physical(*self, val)),
             t => t,
         })
     }
@@ -439,7 +441,7 @@ impl Node for Entity {
         store.grid_columns.get(*self).cloned().map(|cols| {
             cols.into_iter()
                 .map(|col| match col {
-                    Units::Pixels(val) => Units::Pixels(store.logical_to_physical(val)),
+                    Units::Pixels(val) => Units::Pixels(store.logical_to_physical(*self, val)),
                     t => t,
                 })
                 .collect()
@@ -450,7 +452,7 @@ impl Node for Entity {
         store.grid_rows.get(*self).cloned().map(|rows| {
             rows.into_iter()
                 .map(|row| match row {
-                    Units::Pixels(val) => Units::Pixels(store.logical_to_physical(val)),
+                    Units::Pixels(val) => Units::Pixels(store.logical_to_physical(*self, val)),
                     t => t,
                 })
                 .collect()

@@ -678,7 +678,7 @@ fn draw_bounds(
     let mut clipped = union_non_empty(own, clipped);
 
     if let Some(Filter::Blur(radius)) = style.filter.get(entity) {
-        let radius = radius.to_px().unwrap() * style.scale_factor() * BLUR_SUPPORT;
+        let radius = radius.to_px().unwrap() * style.scale_factor(entity) * BLUR_SUPPORT;
         own = own.expand(radius);
         clipped = clipped.expand(radius);
         if is_non_empty(&escaped) {
@@ -763,7 +763,7 @@ fn decorated_bounds(
         for shadow in shadows.iter().filter(|shadow| !shadow.inset) {
             let mut shadow_bounds = original_bounds;
 
-            let scale_factor = style.scale_factor();
+            let scale_factor = style.scale_factor(entity);
 
             let x = shadow.x_offset.to_px().unwrap() * scale_factor;
             let y = shadow.y_offset.to_px().unwrap() * scale_factor;
@@ -793,14 +793,14 @@ fn decorated_bounds(
         style.outline_width.get_resolved(entity, &style.custom_length_props)
     {
         outline_bounds = outline_bounds
-            .expand(outline_width.to_pixels(layout_bounds.diagonal(), style.scale_factor()));
+            .expand(outline_width.to_pixels(layout_bounds.diagonal(), style.scale_factor(entity)));
     }
 
     if let Some(outline_offset) =
         style.outline_offset.get_resolved(entity, &style.custom_length_props)
     {
         outline_bounds = outline_bounds
-            .expand(outline_offset.to_pixels(layout_bounds.diagonal(), style.scale_factor()));
+            .expand(outline_offset.to_pixels(layout_bounds.diagonal(), style.scale_factor(entity)));
     }
 
     layout_bounds.union(&outline_bounds)
@@ -1352,7 +1352,7 @@ mod tests {
         }
 
         let mut cx = Context::default();
-        cx.style.dpi_factor = scale;
+        cx.style.set_scale_factor(Entity::root(), scale);
         if let Some(size) = image_size {
             for (name, color) in
                 [("image.png", skia_safe::Color::RED), ("blue.png", skia_safe::Color::BLUE)]
@@ -1429,7 +1429,7 @@ mod tests {
         scale: f64,
     ) -> impl Fn(usize, usize) -> [u8; 4] {
         let mut cx = Context::default();
-        cx.style.dpi_factor = scale;
+        cx.style.set_scale_factor(Entity::root(), scale);
         cx.add_stylesheet(include_str!("../../resources/themes/default_layout.css")).unwrap();
         cx.add_stylesheet(crate::util::CSS::from_string(css)).unwrap();
         let probe = Svg::new(&mut cx, svg).class("probe").entity();
@@ -2596,7 +2596,7 @@ mod tests {
     fn blur_backend(cx: Context, scale: f64, width: f32, height: f32) -> BackendContext {
         let mut backend = BackendContext::new(cx);
         backend.0.windows.insert(Entity::root(), WindowState::default());
-        backend.set_scale_factor(scale);
+        backend.set_scale_factor(Entity::root(), scale);
         backend.set_window_size(Entity::root(), width * scale as f32, height * scale as f32);
         backend.process_visual_updates();
         backend

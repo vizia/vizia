@@ -324,19 +324,19 @@ impl<'a> EventContext<'a> {
     //     self.cache.set_bounds(self.current, bounds);
     // }
 
-    /// Returns the scale factor.
+    /// Returns the scale factor of the window which contains the current view.
     pub fn scale_factor(&self) -> f32 {
-        self.style.dpi_factor as f32
+        self.style.scale_factor(self.current)
     }
 
     /// Converts logical points to physical pixels.
     pub fn logical_to_physical(&self, logical: f32) -> f32 {
-        self.style.logical_to_physical(logical)
+        self.style.logical_to_physical(self.current, logical)
     }
 
     /// Convert physical pixels to logical points.
     pub fn physical_to_logical(&self, physical: f32) -> f32 {
-        self.style.physical_to_logical(physical)
+        self.style.physical_to_logical(self.current, physical)
     }
 
     /// Returns the clip bounds of the current view.

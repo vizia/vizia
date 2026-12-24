@@ -69,7 +69,7 @@ pub(crate) fn text_layout_system(cx: &mut Context) {
                 .copied()
                 .unwrap_or_default()
                 .to_px(bounds.width(), 0.0)
-                * cx.style.scale_factor();
+                * cx.style.scale_factor(entity);
             let mut padding_right = cx
                 .style
                 .padding_right
@@ -77,7 +77,7 @@ pub(crate) fn text_layout_system(cx: &mut Context) {
                 .copied()
                 .unwrap_or_default()
                 .to_px(bounds.width(), 0.0)
-                * cx.style.scale_factor();
+                * cx.style.scale_factor(entity);
             let padding_top = cx
                 .style
                 .padding_top
@@ -85,7 +85,7 @@ pub(crate) fn text_layout_system(cx: &mut Context) {
                 .copied()
                 .unwrap_or_default()
                 .to_px(bounds.width(), 0.0)
-                * cx.style.scale_factor();
+                * cx.style.scale_factor(entity);
 
             if resolved_text_direction(&cx.style, entity) == Direction::RightToLeft {
                 std::mem::swap(&mut padding_left, &mut padding_right);
@@ -160,7 +160,7 @@ pub(crate) fn text_origin(
     paragraph: &Paragraph,
 ) -> (f32, f32) {
     let to_physical = |padding: Option<&Units>| match padding {
-        Some(Units::Pixels(val)) => style.logical_to_physical(*val),
+        Some(Units::Pixels(val)) => style.logical_to_physical(entity, *val),
         _ => 0.0,
     };
     let padding_top = to_physical(style.padding_top.get(entity));
@@ -260,7 +260,7 @@ pub fn build_paragraph(
             .set_force_strut_height(true)
             .set_height_override(true)
             .set_height(1.0)
-            .set_font_size(line_height_px * style.scale_factor());
+            .set_font_size(line_height_px * style.scale_factor(entity));
         paragraph_style.set_strut_style(strut_style);
     }
 
@@ -429,7 +429,7 @@ fn add_block(
             .get_resolved(entity, &style.custom_font_size_props)
             .and_then(|f| f.0.to_px())
             .unwrap_or(16.0);
-        text_style.set_font_size(font_size * style.scale_factor());
+        text_style.set_font_size(font_size * style.scale_factor(entity));
 
         if let Some(letter_spacing) =
             style.letter_spacing.get_resolved(entity, &style.custom_letter_spacing_props)
@@ -438,7 +438,7 @@ fn add_block(
                 LetterSpacing::Normal => 0.0,
                 LetterSpacing::Length(length) => length.to_px().unwrap_or(0.0),
             };
-            text_style.set_letter_spacing(spacing * style.scale_factor());
+            text_style.set_letter_spacing(spacing * style.scale_factor(entity));
         }
 
         if let Some(line_height) =
@@ -547,7 +547,7 @@ mod tests {
         .font_size(size);
         let sibling = Label::new(&mut cx, "sibling").font_size(9.0).entity();
         let mut backend = BackendContext::new(cx);
-        backend.set_scale_factor(2.0);
+        backend.set_scale_factor(Entity::root(), 2.0);
 
         for logical_size in [16.0, 10.0, 16.0] {
             size.set(logical_size);
@@ -662,7 +662,7 @@ mod tests {
         })
         .entity();
         let mut backend = BackendContext::new(cx);
-        backend.set_scale_factor(2.0);
+        backend.set_scale_factor(Entity::root(), 2.0);
         // The first pass links the inline values of the whole tree.
         binding_system(&mut backend.0);
         style_system(&mut backend.0);
@@ -708,7 +708,7 @@ mod tests {
         .entity();
         let (own, intermediate) = (own.get(), intermediate.get());
         let mut backend = BackendContext::new(cx);
-        backend.set_scale_factor(2.0);
+        backend.set_scale_factor(Entity::root(), 2.0);
         // The first pass links the inline values of the whole tree.
         binding_system(&mut backend.0);
         style_system(&mut backend.0);
@@ -1182,7 +1182,7 @@ mod tests {
                 .keyframe(1.0, |keyframe| keyframe.font_size(10.0)),
         );
         let mut backend = BackendContext::new(cx);
-        backend.set_scale_factor(2.0);
+        backend.set_scale_factor(Entity::root(), 2.0);
         // The first frame builds the paragraph before the animation starts.
         binding_system(&mut backend.0);
         style_system(&mut backend.0);
@@ -1225,7 +1225,7 @@ mod tests {
                 .keyframe(1.0, |keyframe| keyframe.font_size(10.0)),
         );
         let mut backend = BackendContext::new(cx);
-        backend.set_scale_factor(2.0);
+        backend.set_scale_factor(Entity::root(), 2.0);
         frame(&mut backend.0);
         assert_eq!(paragraph_font_sizes(&mut backend.0, label.get()), [32.0]);
 
@@ -1250,7 +1250,7 @@ mod tests {
         })
         .font_size(size);
         let mut backend = BackendContext::new(cx);
-        backend.set_scale_factor(2.0);
+        backend.set_scale_factor(Entity::root(), 2.0);
         frame(&mut backend.0);
         assert_eq!(paragraph_font_sizes(&mut backend.0, label.get()), [32.0]);
 
@@ -1277,7 +1277,7 @@ mod tests {
                 .keyframe(1.0, |keyframe| keyframe.font_size(10.0)),
         );
         let mut backend = BackendContext::new(cx);
-        backend.set_scale_factor(2.0);
+        backend.set_scale_factor(Entity::root(), 2.0);
         frame(&mut backend.0);
 
         backend.0.style.enqueue_animation(
@@ -1357,7 +1357,7 @@ mod tests {
                 .keyframe(1.0, |keyframe| keyframe.font_size(10.0)),
         );
         let mut backend = BackendContext::new(cx);
-        backend.set_scale_factor(2.0);
+        backend.set_scale_factor(Entity::root(), 2.0);
         frame(&mut backend.0);
         for entity in [container, animated] {
             backend.0.style.enqueue_animation(
@@ -1421,7 +1421,7 @@ mod tests {
             cx.style.add_keyframe(animation, time, std::slice::from_ref(&property));
         }
         let mut backend = BackendContext::new(cx);
-        backend.set_scale_factor(2.0);
+        backend.set_scale_factor(Entity::root(), 2.0);
         frame(&mut backend.0);
         assert_ne!(
             paragraph_extent(&mut backend.0, label.get()),
@@ -1537,7 +1537,7 @@ mod tests {
         .font_size(size)
         .entity();
         let mut backend = BackendContext::new(cx);
-        backend.set_scale_factor(2.0);
+        backend.set_scale_factor(Entity::root(), 2.0);
         binding_system(&mut backend.0);
         style_system(&mut backend.0);
         text_system(&mut backend.0);
@@ -1783,7 +1783,7 @@ mod tests {
             (2.0, Direction::LeftToRight, Alignment::TopLeft, 70.0, 52.0),
             (2.0, Direction::RightToLeft, Alignment::BottomRight, 34.0, 170.0 - height),
         ] {
-            cx.style.dpi_factor = scale;
+            cx.style.set_scale_factor(Entity::root(), scale);
             cx.style.direction.insert(label, direction);
             cx.style.alignment.insert(label, alignment);
             assert_eq!(
@@ -1827,7 +1827,7 @@ mod tests {
         for scale in [1.0, 1.5] {
             let mut cx = Context::default();
             cx.add_stylesheet(CSS).unwrap();
-            cx.style.dpi_factor = scale;
+            cx.style.set_scale_factor(Entity::root(), scale);
             let current = Signal::new("");
             let span = std::cell::Cell::new(Entity::null());
             let mut label = Label::rich(&mut cx, "lead ", |cx| {

@@ -804,7 +804,7 @@ mod tests {
                 );
 
                 let mut backend = BackendContext::new(cx);
-                backend.set_scale_factor(scale);
+                backend.set_scale_factor(Entity::root(), scale);
                 backend.set_window_size(Entity::root(), 800.0, 600.0);
                 backend.process_style_updates();
                 backend.process_visual_updates();

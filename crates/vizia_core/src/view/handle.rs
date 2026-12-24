@@ -156,9 +156,9 @@ impl<V> Handle<'_, V> {
         self.cx.cache.get_bounds(self.entity)
     }
 
-    /// Returns the scale factor of the device.
+    /// Returns the scale factor of the window which contains the view.
     pub fn scale_factor(&self) -> f32 {
-        self.cx.scale_factor()
+        self.cx.style.scale_factor(self.entity)
     }
 }
 
