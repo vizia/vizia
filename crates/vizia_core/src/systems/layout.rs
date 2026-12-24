@@ -292,7 +292,10 @@ fn visit_entity(cx: &mut EventContext, entity: Entity, event: &mut Event) {
 #[cfg(test)]
 mod tests {
     use super::{hover_geometry_changed, hover_refresh_window};
+    use crate::backend::BackendContext;
+    use crate::context::WindowState;
     use crate::prelude::*;
+    use vizia_window::WindowDescription;
 
     #[test]
     fn hover_refresh_requires_geometry_change_on_hovered_entity() {
@@ -331,5 +334,129 @@ mod tests {
         let hover = |hovered| hover_refresh_window(&cx.tree, hovered, [Entity::root()].into_iter());
         assert_eq!(hover(Entity::root()), Some(Entity::root()));
         assert_eq!(hover(Entity::null()), Some(Entity::root()));
+    }
+
+    /// Two windows of 200x100 logical pixels with a scale factor of 1.0 and 2.0, each containing a
+    /// box of 50x20 logical pixels built through a binding, and a label.
+    fn two_windows() -> (BackendContext, [(Entity, Entity, Entity); 2]) {
+        let mut backend = BackendContext::new(Context::default());
+        let windows = [1.0, 2.0].map(|scale_factor| {
+            let window =
+                Element::new(&mut backend.0).position_type(PositionType::Absolute).entity();
+            backend.0.windows.insert(window, WindowState::default());
+            let description = WindowDescription::new().with_inner_size(200, 100);
+            backend.add_main_window(window, &description, scale_factor);
+
+            backend.0.with_current(window, |cx| {
+                let boxed = std::rc::Rc::new(std::cell::Cell::new(Entity::null()));
+                let built = boxed.clone();
+                Binding::new(cx, Signal::new(()), move |cx| {
+                    built.set(Element::new(cx).width(Pixels(50.0)).height(Pixels(20.0)).entity());
+                });
+                let label = Label::new(cx, "label").font_size(10.0).entity();
+                (window, boxed.get(), label)
+            })
+        });
+        (backend, windows)
+    }
+
+    fn frame(backend: &mut BackendContext) {
+        backend.process_style_updates();
+        backend.process_visual_updates();
+    }
+
+    fn size(backend: &BackendContext, entity: Entity) -> (f32, f32) {
+        let bounds = backend.0.cache.get_bounds(entity);
+        (bounds.w, bounds.h)
+    }
+
+    fn font_size(backend: &mut BackendContext, label: Entity) -> f32 {
+        let paragraph = backend.0.text_context.text_paragraphs.get_mut(label).unwrap();
+        paragraph.layout(400.0);
+        paragraph.get_fonts()[0].font.size()
+    }
+
+    #[test]
+    fn each_window_is_laid_out_with_its_own_scale_factor() {
+        let (mut backend, [first, second]) = two_windows();
+        frame(&mut backend);
+
+        assert_eq!(size(&backend, first.0), (200.0, 100.0));
+        assert_eq!(size(&backend, first.1), (50.0, 20.0));
+        assert_eq!(font_size(&mut backend, first.2), 10.0);
+        assert_eq!(size(&backend, second.0), (400.0, 200.0));
+        assert_eq!(size(&backend, second.1), (100.0, 40.0));
+        assert_eq!(font_size(&mut backend, second.2), 20.0);
+    }
+
+    #[test]
+    fn changing_the_scale_factor_of_a_window_leaves_the_others_alone() {
+        let (mut backend, [first, second]) = two_windows();
+        frame(&mut backend);
+
+        backend.set_scale_factor(first.0, 3.0);
+        backend.set_window_size(first.0, 600.0, 300.0);
+        backend.needs_refresh(first.0);
+        frame(&mut backend);
+
+        assert_eq!(size(&backend, first.0), (600.0, 300.0));
+        assert_eq!(size(&backend, first.1), (150.0, 60.0));
+        assert_eq!(font_size(&mut backend, first.2), 30.0);
+        assert_eq!(size(&backend, second.0), (400.0, 200.0));
+        assert_eq!(size(&backend, second.1), (100.0, 40.0));
+        assert_eq!(font_size(&mut backend, second.2), 20.0);
+    }
+
+    #[test]
+    fn contexts_use_the_scale_factor_of_the_window_of_the_current_view() {
+        let (mut backend, [first, second]) = two_windows();
+
+        for ((window, boxed, _), scale_factor) in [(first, 1.0), (second, 2.0)] {
+            for entity in [window, boxed] {
+                backend.0.with_current(entity, |cx| {
+                    assert_eq!(cx.scale_factor(), scale_factor);
+                    let cx = EventContext::new(cx);
+                    assert_eq!(cx.scale_factor(), scale_factor);
+                    assert_eq!(cx.logical_to_physical(10.0), 10.0 * scale_factor);
+                    assert_eq!(cx.physical_to_logical(10.0), 10.0 / scale_factor);
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn a_child_window_has_the_scale_factor_of_its_parent_until_it_gets_its_own() {
+        let (mut backend, [_, second]) = two_windows();
+        let popup = backend.create_child_entity(second.1);
+        backend.0.tree.set_window(popup, true);
+        let inside = backend.create_child_entity(popup);
+        assert_eq!(backend.0.style.scale_factor(popup), 2.0);
+        assert_eq!(backend.0.style.scale_factor(inside), 2.0);
+
+        backend.set_scale_factor(popup, 1.5);
+        assert_eq!(backend.0.style.scale_factor(popup), 1.5);
+        assert_eq!(backend.0.style.scale_factor(inside), 1.5);
+        assert_eq!(backend.0.style.scale_factor(second.1), 2.0);
+    }
+
+    #[test]
+    fn views_added_before_their_window_is_registered_use_its_scale_factor() {
+        let mut backend = BackendContext::new(Context::default());
+        let window = backend.create_child_entity(Entity::root());
+        let child = backend.create_child_entity(window);
+        assert_eq!(backend.0.style.scale_factor(child), 1.0);
+
+        backend.add_main_window(window, &WindowDescription::new(), 2.0);
+        assert_eq!(backend.0.style.scale_factor(child), 2.0);
+        assert_eq!(backend.0.style.scale_factor(Entity::root()), 1.0);
+    }
+
+    #[test]
+    fn removing_a_window_forgets_its_scale_factor() {
+        let (mut backend, [first, second]) = two_windows();
+        backend.0.remove(second.0);
+        assert!(!backend.0.style.scale_factors.contains(second.0));
+        assert!(!backend.0.style.parent_window.contains(second.1));
+        assert_eq!(backend.0.style.scale_factor(first.1), 1.0);
     }
 }

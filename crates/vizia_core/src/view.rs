@@ -119,6 +119,7 @@ pub trait View: 'static + Sized {
         cx.tree.add(id, current).expect("Failed to add to tree");
         cx.cache.add(id);
         cx.style.add(id);
+        cx.style.update_parent_window(&cx.tree, id);
         cx.needs_redraw(id);
 
         if let Some(element) = self.element() {

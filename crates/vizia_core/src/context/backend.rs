@@ -49,6 +49,7 @@ impl BackendContext {
         self.0.tree.add(entity, parent).expect("Failed to add entity to tree");
         self.0.cache.add(entity);
         self.0.style.add(entity);
+        self.0.style.update_parent_window(&self.0.tree, entity);
         self.0.needs_redraw(entity);
         entity
     }
@@ -94,7 +95,7 @@ impl BackendContext {
         let physical_width = window_description.inner_size.width as f32 * dpi_factor;
         let physical_height = window_description.inner_size.height as f32 * dpi_factor;
 
-        self.0.style.dpi_factor = dpi_factor as f64;
+        self.0.style.set_scale_factor(window_entity, dpi_factor as f64);
 
         self.0.cache.set_width(window_entity, physical_width);
         self.0.cache.set_height(window_entity, physical_height);
@@ -117,6 +118,11 @@ impl BackendContext {
         self.0.style.position_type.insert(window_entity, PositionType::Absolute);
 
         self.0.tree.set_window(window_entity, true);
+
+        // Views can be added to an entity before it becomes a window.
+        for entity in window_entity.branch_iter(&self.0.tree).skip(1) {
+            self.0.style.update_parent_window(&self.0.tree, entity);
+        }
 
         // Every real window entity carries the accessibility Window role.
         self.0.style.role.insert(window_entity, Role::Window);
@@ -154,9 +160,9 @@ impl BackendContext {
         self.0.current = e;
     }
 
-    /// Sets the scale factor used by the application.
-    pub fn set_scale_factor(&mut self, scale: f64) {
-        self.0.style.dpi_factor = scale;
+    /// Sets the scale factor of a window. The views of other windows keep their own scale factor.
+    pub fn set_scale_factor(&mut self, window_entity: Entity, scale: f64) {
+        self.0.style.set_scale_factor(window_entity, scale);
     }
 
     /// Sets the size of the window.
@@ -176,8 +182,8 @@ impl BackendContext {
             self.0.cache.draw_bounds.remove(entity);
         }
 
-        let logical_width = self.0.style.physical_to_logical(physical_width);
-        let logical_height = self.0.style.physical_to_logical(physical_height);
+        let logical_width = self.0.style.physical_to_logical(window_entity, physical_width);
+        let logical_height = self.0.style.physical_to_logical(window_entity, physical_height);
         self.0.style.width.insert(window_entity, Units::Pixels(logical_width));
         self.0.style.height.insert(window_entity, Units::Pixels(logical_height));
 
@@ -194,7 +200,7 @@ impl BackendContext {
         self.0.current = prev;
     }
 
-    /// Returns the scale factor.
+    /// Returns the scale factor of the window which contains the current entity.
     pub fn scale_factor(&self) -> f32 {
         self.0.scale_factor()
     }

@@ -343,9 +343,6 @@ impl Context {
         result.style.needs_reclip(Entity::root());
         result.needs_redraw(Entity::root());
 
-        // Set the default DPI factor to 1.0.
-        result.style.dpi_factor = 1.0;
-
         // Build the environment model at the root.
         Environment::new(&mut result).build(&mut result);
 
@@ -389,9 +386,9 @@ impl Context {
         self.tree.get_parent_window(self.current).unwrap_or(Entity::root())
     }
 
-    /// Returns the scale factor of the display.
+    /// Returns the scale factor of the window which contains the current view.
     pub fn scale_factor(&self) -> f32 {
-        self.style.dpi_factor as f32
+        self.style.scale_factor(self.current)
     }
 
     /// Mark the application as needing to rerun the draw method
