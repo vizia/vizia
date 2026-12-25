@@ -111,7 +111,7 @@ pub(crate) fn own_clip_bounds(
 }
 
 fn shape_clip_bounds(style: &Style, entity: Entity, bounds: BoundingBox) -> Option<BoundingBox> {
-    let scale = style.scale_factor();
+    let scale = style.scale_factor(entity);
     match style.clip_path.get(entity) {
         Some(ClipPath::Shape(rect)) => Some(bounds.shrink_sides(
             rect.3.to_pixels(bounds.w, scale),
@@ -396,7 +396,7 @@ fn corner_arc_inside(inner: &RRect, outer: &RRect, corner: usize) -> bool {
 
 fn build_clip_path(cx: &Context, entity: Entity, clip_bounds: BoundingBox) -> skia_safe::Path {
     let bounds = cx.cache.bounds.get(entity).copied().unwrap_or_default();
-    let scale = cx.style.scale_factor();
+    let scale = cx.style.scale_factor(entity);
     let radius = |value: Option<&LengthOrPercentage>| {
         value.map(|length| length.to_pixels(bounds.w.min(bounds.h), scale)).unwrap_or_default()
     };
@@ -606,7 +606,7 @@ mod tests {
         for scale in [1.0_f32, 2.0] {
             for transformed in [false, true] {
                 let mut cx = Context::default();
-                cx.style.dpi_factor = scale as f64;
+                cx.style.set_scale_factor(Entity::root(), scale as f64);
                 cx.cache.set_bounds(
                     Entity::root(),
                     BoundingBox { x: 0.0, y: 0.0, w: 4000.0, h: 4000.0 },

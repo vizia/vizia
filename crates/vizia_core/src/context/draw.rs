@@ -110,9 +110,9 @@ impl DrawContext<'_> {
         self.style.z_index.get(self.current).copied().unwrap_or_default()
     }
 
-    /// Returns the scale factor.
+    /// Returns the scale factor of the window which contains the current view.
     pub fn scale_factor(&self) -> f32 {
-        self.style.dpi_factor as f32
+        self.style.scale_factor(self.current)
     }
 
     /// Returns a reference to the keyboard modifiers state.
@@ -215,12 +215,12 @@ impl DrawContext<'_> {
 
     /// Function to convert logical points to physical pixels.
     pub fn logical_to_physical(&self, logical: f32) -> f32 {
-        self.style.logical_to_physical(logical)
+        self.style.logical_to_physical(self.current, logical)
     }
 
     /// Function to convert physical pixels to logical points.
     pub fn physical_to_logical(&self, physical: f32) -> f32 {
-        self.style.physical_to_logical(physical)
+        self.style.physical_to_logical(self.current, physical)
     }
 
     /// Returns the top border width of the current view in physical pixels.
