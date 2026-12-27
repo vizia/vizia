@@ -451,8 +451,8 @@ where
                     item_height,
                     move |cx, row_index, row, _selected| {
                         let row: Memo<TreeTableRow<T, Id>> = Memo::new(move |_| row.get());
-                        let mut row_handle =
-                            HStack::new(cx, |cx| {
+                        let mut row_handle = HStack::new(cx, move |cx| {
+                            Binding::new(cx, row, move |cx| {
                                 column_signal.with(|columns| {
                                     let visible_columns = columns
                                         .deref()
@@ -540,19 +540,20 @@ where
                                         }
                                     }
                                 });
-                            })
-                            .class("table-row")
-                            .toggle_class("odd", row_index % 2 == 1)
-                            .toggle_class("even", row_index % 2 == 0)
-                            .toggle_class("expanded", row.map(|value| value.expanded))
-                            .toggle_class("collapsible", row.map(|value| value.has_children))
-                            .alignment(Alignment::Left)
-                            .height(Auto)
-                            .width(Stretch(1.0))
-                            .min_width(Auto)
-                            .role(Role::Row)
-                            .level(row.map(|value| value.depth + 1))
-                            .on_press(move |cx| cx.emit(ListEvent::Select(row_index)));
+                            });
+                        })
+                        .class("table-row")
+                        .toggle_class("odd", row_index % 2 == 1)
+                        .toggle_class("even", row_index % 2 == 0)
+                        .toggle_class("expanded", row.map(|value| value.expanded))
+                        .toggle_class("collapsible", row.map(|value| value.has_children))
+                        .alignment(Alignment::Left)
+                        .height(Auto)
+                        .width(Stretch(1.0))
+                        .min_width(Auto)
+                        .role(Role::Row)
+                        .level(row.map(|value| value.depth + 1))
+                        .on_press(move |cx| cx.emit(ListEvent::Select(row_index)));
 
                         if row.get().has_children {
                             row_handle = row_handle.expanded(row.map(|value| value.expanded));
