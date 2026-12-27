@@ -294,7 +294,13 @@ mod tests {
     use super::{hover_geometry_changed, hover_refresh_window};
     use crate::backend::BackendContext;
     use crate::context::WindowState;
+    use crate::events::EventManager;
     use crate::prelude::*;
+    use crate::systems::{binding_system, transform::transform_system};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
     use vizia_window::WindowDescription;
 
     #[test]
@@ -348,7 +354,7 @@ mod tests {
             backend.add_main_window(window, &description, scale_factor);
 
             backend.0.with_current(window, |cx| {
-                let boxed = std::rc::Rc::new(std::cell::Cell::new(Entity::null()));
+                let boxed = Rc::new(Cell::new(Entity::null()));
                 let built = boxed.clone();
                 Binding::new(cx, Signal::new(()), move |cx| {
                     built.set(Element::new(cx).width(Pixels(50.0)).height(Pixels(20.0)).entity());
@@ -422,6 +428,82 @@ mod tests {
                 });
             }
         }
+    }
+
+    #[test]
+    fn bindings_and_lists_build_their_content_with_the_scale_factor_of_their_window() {
+        let (mut backend, windows) = two_windows();
+
+        for ((window, ..), scale_factor) in windows.into_iter().zip([1.0, 2.0]) {
+            let items = Signal::new(vec![1]);
+            let in_binding = Rc::new(RefCell::new(Vec::new()));
+            let in_list = Rc::new(RefCell::new(Vec::new()));
+
+            backend.0.with_current(window, |cx| {
+                let seen = in_binding.clone();
+                Binding::new(cx, items, move |cx| {
+                    items.get();
+                    seen.borrow_mut().push(cx.scale_factor());
+                });
+
+                let seen = in_list.clone();
+                List::new_custom_items(cx, items, move |cx, _, _| {
+                    seen.borrow_mut().push(cx.scale_factor());
+                    Element::new(cx)
+                });
+            });
+            assert_eq!(*in_binding.borrow(), [scale_factor]);
+            assert_eq!(*in_list.borrow(), [scale_factor]);
+
+            // The binding is built again, and the list builds the added item.
+            items.set(vec![1, 2]);
+            binding_system(&mut backend.0);
+            assert_eq!(*in_binding.borrow(), [scale_factor; 2]);
+            assert_eq!(*in_list.borrow(), [scale_factor; 2]);
+        }
+    }
+
+    #[test]
+    fn scrolled_content_is_moved_by_the_scale_factor_of_its_window() {
+        let (mut backend, windows) = two_windows();
+        backend.0.add_built_in_styles();
+        let scroll_y = Signal::new(0.0);
+        let contents = windows.map(|(window, ..)| {
+            backend.0.with_current(window, |cx| {
+                let content = Rc::new(Cell::new(Entity::null()));
+                let built = content.clone();
+                ScrollView::new(cx, move |cx| {
+                    built.set(Element::new(cx).width(Pixels(50.0)).height(Pixels(500.0)).entity());
+                })
+                .width(Pixels(100.0))
+                .height(Pixels(100.0))
+                .scroll_y(scroll_y);
+                content.get()
+            })
+        });
+        // The scrollview learns the size of its content from events sent by the layout.
+        let settle = |backend: &mut BackendContext| {
+            for _ in 0..4 {
+                frame(backend);
+                EventManager::new().flush_events(&mut backend.0, |_| {});
+                binding_system(&mut backend.0);
+            }
+            frame(backend);
+        };
+        let top = |backend: &mut BackendContext, content| {
+            transform_system(&mut backend.0);
+            backend.0.cache.absolute_transform(&backend.0.tree, content).translate_y()
+        };
+
+        settle(&mut backend);
+        let before = contents.map(|content| top(&mut backend, content));
+        scroll_y.set(1.0);
+        settle(&mut backend);
+        let after = contents.map(|content| top(&mut backend, content));
+
+        // 500 logical pixels of content in 100 logical pixels leave 400 to scroll.
+        assert_eq!(before[0] - after[0], 400.0);
+        assert_eq!(before[1] - after[1], 800.0);
     }
 
     #[test]

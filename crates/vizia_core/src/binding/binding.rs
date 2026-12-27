@@ -58,6 +58,7 @@ impl<T: 'static + Clone> Binding<T> {
         let context_id = cx.context_id;
         cx.tree.add(entity, cx.current()).expect("Failed to add to tree");
         cx.tree.set_ignored(entity, true);
+        cx.style.update_parent_window(&cx.tree, entity);
 
         // Parent the scope to the enclosing one so nested bindings are disposed with it.
         let scope = Scope::current().create_child();
