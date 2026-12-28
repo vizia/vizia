@@ -751,10 +751,7 @@ impl ApplicationRunner {
             self.window_description.inner_size = inner_size;
             self.window_description.user_scale_factor = user_scale_factor;
             // The window size is kept relative to the scale, so it has to be set again too.
-            self.cx.set_scale_factor(
-                Entity::root(),
-                self.window_scale_factor * user_scale_factor,
-            );
+            self.cx.set_scale_factor(Entity::root(), self.window_scale_factor * user_scale_factor);
             self.cx.set_window_size(
                 Entity::root(),
                 self.surface.width() as f32,
