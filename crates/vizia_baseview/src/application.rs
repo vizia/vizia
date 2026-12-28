@@ -466,7 +466,7 @@ impl ApplicationRunner {
 
         //     // TODO: These calculations are now repeated in three places, should probably be moved
         //     //       to a function
-        //     cx.set_scale_factor(self.window_scale_factor * self.current_user_scale_factor);
+        //     cx.set_scale_factor(Entity::root(), self.window_scale_factor * self.current_user_scale_factor);
         //     let new_physical_width =
         //         self.current_window_size.width as f32 * cx.style().scale_factor();
         //     let new_physical_height =
@@ -751,7 +751,10 @@ impl ApplicationRunner {
             self.window_description.inner_size = inner_size;
             self.window_description.user_scale_factor = user_scale_factor;
             // The window size is kept relative to the scale, so it has to be set again too.
-            self.cx.set_scale_factor(self.window_scale_factor * user_scale_factor);
+            self.cx.set_scale_factor(
+                Entity::root(),
+                self.window_scale_factor * user_scale_factor,
+            );
             self.cx.set_window_size(
                 Entity::root(),
                 self.surface.width() as f32,
