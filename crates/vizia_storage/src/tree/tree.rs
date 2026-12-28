@@ -106,12 +106,12 @@ where
 
     /// Returns true if the node should be skipped by layout
     pub fn is_ignored(&self, entity: I) -> bool {
-        self.ignored.get(entity.index()).map_or_else(|| false, |ignored| *ignored)
+        self.ignored.get(entity.index()).is_some_and(|ignored| *ignored)
     }
 
     /// Returns true if the node should be skipped by layout
     pub fn is_window(&self, entity: I) -> bool {
-        self.window.get(entity.index()).map_or_else(|| false, |window| *window)
+        self.window.get(entity.index()).is_some_and(|window| *window)
     }
 
     /// Returns the first ancestor to have the lock_focus_within flag set
