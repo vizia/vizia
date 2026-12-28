@@ -1123,27 +1123,6 @@ where
 
         event.map(|table_event: &TableEvent<K>, _| match table_event {
             TableEvent::ToggleSort(col) => {
-                let visible_rows = flatten_visible_rows(
-                    &self.rows.get(),
-                    &*self.row_id,
-                    &*self.parent_id,
-                    &self.expanded_row_ids.get(),
-                );
-
-                let column_cells = HashSet::from_iter(
-                    visible_rows.iter().map(|row| Cell(row.id.clone(), col.clone())),
-                );
-
-                let current_selection = self.selection.get();
-                let next_selection =
-                    if current_selection == column_cells { HashSet::new() } else { column_cells };
-
-                self.selection.set(next_selection.clone());
-
-                if let Some(callback) = &self.on_select {
-                    (callback)(cx, next_selection);
-                }
-
                 if let Some(callback) = &self.on_sort {
                     let current_direction =
                         sort_direction_for_column(self.sort_state.get().as_ref(), col);
