@@ -694,8 +694,10 @@ impl ApplicationRunner {
 
         self.window_scale_factor = new_size.scale_factor;
 
-        self.cx
-            .set_scale_factor(self.window_scale_factor * self.window_description.user_scale_factor);
+        self.cx.set_scale_factor(
+            Entity::root(),
+            self.window_scale_factor * self.window_description.user_scale_factor,
+        );
 
         self.cx.set_window_size(
             Entity::root(),

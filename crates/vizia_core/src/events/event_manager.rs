@@ -852,8 +852,8 @@ fn position_drag_view(cx: &mut Context, drag_view: Entity, x: f32, y: f32) {
         return;
     }
 
-    let left = cx.style.physical_to_logical(x);
-    let top = cx.style.physical_to_logical(y);
+    let left = cx.style.physical_to_logical(drag_view, x);
+    let top = cx.style.physical_to_logical(drag_view, y);
 
     cx.with_current(drag_view, |cx| {
         let mut ex = EventContext::new(cx);

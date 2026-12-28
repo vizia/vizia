@@ -152,7 +152,7 @@ fn local_transform(cx: &Context, entity: Entity) -> Option<skia_safe::Matrix> {
     }
 
     let bounds = cx.cache.bounds.get(entity).copied().unwrap();
-    let scale_factor = style.scale_factor();
+    let scale_factor = style.scale_factor(entity);
 
     // Apply transform origin.
     let mut origin = style
@@ -284,7 +284,7 @@ mod tests {
             ("transform: translate(6pt, 3pt);", 2.0, (16.0, 8.0)),
         ] {
             let mut cx = Context::default();
-            cx.style.dpi_factor = scale;
+            cx.style.set_scale_factor(Entity::root(), scale);
             cx.add_stylesheet(crate::util::CSS::from_string(&format!(
                 ".probe {{ {declaration} }}"
             )))

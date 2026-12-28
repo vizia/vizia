@@ -952,7 +952,7 @@ impl ApplicationHandler<UserEvent> for Application {
                 scale_factor,
                 inner_size_writer: _,
             } => {
-                self.cx.set_scale_factor(scale_factor);
+                self.cx.set_scale_factor(window.entity, scale_factor);
                 self.cx.needs_refresh(window.entity);
             }
             winit::event::WindowEvent::ThemeChanged(theme) => {
