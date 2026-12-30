@@ -47,6 +47,7 @@ pub struct WinState {
     pub id: WindowId,
     pub surface: skia_safe::Surface,
     pub dirty_surface: skia_safe::Surface,
+    pub(crate) size: PhysicalSize<u32>,
     pub gr_context: skia_safe::gpu::DirectContext,
     pub gl_surface: glutin::surface::Surface<glutin::surface::WindowSurface>,
     gl_context: glutin::context::PossiblyCurrentContext,
@@ -200,6 +201,7 @@ impl WinState {
             window: Arc::new(window),
             surface,
             dirty_surface,
+            size: inner_size,
             should_close: false,
             #[cfg(target_os = "windows")]
             is_initially_cloaked: true,
