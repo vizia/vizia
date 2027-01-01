@@ -472,8 +472,12 @@ pub struct Style {
     pub(crate) text_range: SparseSet<Range<usize>>,
     pub(crate) text_span: SparseSet<bool>,
 
-    /// This includes both the system's HiDPI scaling factor as well as `cx.user_scale_factor`.
-    pub(crate) dpi_factor: f64,
+    /// The scale factor of each window. This includes both the system's HiDPI scaling factor as
+    /// well as `cx.user_scale_factor`.
+    pub(crate) scale_factors: SparseSet<f64>,
+    /// The window which contains each view, cached so that finding the scale factor of a view does
+    /// not have to walk up the tree.
+    pub(crate) parent_window: SparseSet<Entity>,
 
     pub(crate) custom_color_props: HashMap<u64, AnimatableVarSet<Color>>,
     pub(crate) custom_length_props: HashMap<u64, AnimatableVarSet<LengthOrPercentage>>,
@@ -562,19 +566,61 @@ impl Style {
         }))
     }
 
-    /// Returns the scale factor of the application.
-    pub fn scale_factor(&self) -> f32 {
-        self.dpi_factor as f32
+    /// Returns the scale factor of the window which contains the given entity, or of the entity
+    /// itself if it is a window.
+    ///
+    /// A window which has not been given a scale factor yet uses the one of the window it belongs
+    /// to. The scale factor of the root is 1.0 unless it has been set, as the root is not a window
+    /// in an application which creates its windows explicitly.
+    pub fn scale_factor(&self, entity: Entity) -> f32 {
+        let mut next = Some(entity);
+        while let Some(entity) = next {
+            if let Some(scale_factor) = self.scale_factors.get(entity) {
+                return *scale_factor as f32;
+            }
+            next = self.parent_window.get(entity).copied();
+        }
+
+        1.0
     }
 
-    /// Function to convert logical points to physical pixels.
-    pub fn logical_to_physical(&self, logical: f32) -> f32 {
-        (logical * self.dpi_factor as f32).round()
+    /// Sets the scale factor of a window.
+    pub(crate) fn set_scale_factor(&mut self, window: Entity, scale_factor: f64) {
+        self.scale_factors.insert(window, scale_factor);
     }
 
-    /// Function to convert physical pixels to logical points.
-    pub fn physical_to_logical(&self, physical: f32) -> f32 {
-        physical / self.dpi_factor as f32
+    /// Caches the window which contains the given entity, using the window already cached for the
+    /// nearest ancestor which has one. This is the root if the entity is not in a window.
+    pub(crate) fn update_parent_window(&mut self, tree: &Tree<Entity>, entity: Entity) {
+        let mut window = Entity::root();
+        let mut next = tree.get_parent(entity);
+        while let Some(ancestor) = next {
+            if tree.is_window(ancestor) {
+                window = ancestor;
+                break;
+            }
+
+            if let Some(cached) = self.parent_window.get(ancestor) {
+                window = *cached;
+                break;
+            }
+
+            next = tree.get_parent(ancestor);
+        }
+
+        if entity != Entity::root() {
+            self.parent_window.insert(entity, window);
+        }
+    }
+
+    /// Function to convert logical points to physical pixels in the window of the given entity.
+    pub fn logical_to_physical(&self, entity: Entity, logical: f32) -> f32 {
+        (logical * self.scale_factor(entity)).round()
+    }
+
+    /// Function to convert physical pixels to logical points in the window of the given entity.
+    pub fn physical_to_logical(&self, entity: Entity, physical: f32) -> f32 {
+        physical / self.scale_factor(entity)
     }
 
     pub(crate) fn remove_rules(&mut self) {
@@ -3441,6 +3487,8 @@ impl Style {
         self.pseudo_classes.remove(entity);
         self.disabled.remove(entity);
         self.abilities.remove(entity);
+        self.scale_factors.remove(entity);
+        self.parent_window.remove(entity);
 
         self.name.remove(entity);
         self.role.remove(entity);

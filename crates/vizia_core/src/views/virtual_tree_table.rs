@@ -451,8 +451,8 @@ where
                     item_height,
                     move |cx, row_index, row, _selected| {
                         let row: Memo<TreeTableRow<T, Id>> = Memo::new(move |_| row.get());
-                        let mut row_handle =
-                            HStack::new(cx, |cx| {
+                        let mut row_handle = HStack::new(cx, move |cx| {
+                            Binding::new(cx, row, move |cx| {
                                 column_signal.with(|columns| {
                                     let visible_columns = columns
                                         .deref()
@@ -540,19 +540,20 @@ where
                                         }
                                     }
                                 });
-                            })
-                            .class("table-row")
-                            .toggle_class("odd", row_index % 2 == 1)
-                            .toggle_class("even", row_index % 2 == 0)
-                            .toggle_class("expanded", row.map(|value| value.expanded))
-                            .toggle_class("collapsible", row.map(|value| value.has_children))
-                            .alignment(Alignment::Left)
-                            .height(Auto)
-                            .width(Stretch(1.0))
-                            .min_width(Auto)
-                            .role(Role::Row)
-                            .level(row.map(|value| value.depth + 1))
-                            .on_press(move |cx| cx.emit(ListEvent::Select(row_index)));
+                            });
+                        })
+                        .class("table-row")
+                        .toggle_class("odd", row_index % 2 == 1)
+                        .toggle_class("even", row_index % 2 == 0)
+                        .toggle_class("expanded", row.map(|value| value.expanded))
+                        .toggle_class("collapsible", row.map(|value| value.has_children))
+                        .alignment(Alignment::Left)
+                        .height(Auto)
+                        .width(Stretch(1.0))
+                        .min_width(Auto)
+                        .role(Role::Row)
+                        .level(row.map(|value| value.depth + 1))
+                        .on_press(move |cx| cx.emit(ListEvent::Select(row_index)));
 
                         if row.get().has_children {
                             row_handle = row_handle.expanded(row.map(|value| value.expanded));
@@ -1122,27 +1123,6 @@ where
 
         event.map(|table_event: &TableEvent<K>, _| match table_event {
             TableEvent::ToggleSort(col) => {
-                let visible_rows = flatten_visible_rows(
-                    &self.rows.get(),
-                    &*self.row_id,
-                    &*self.parent_id,
-                    &self.expanded_row_ids.get(),
-                );
-
-                let column_cells = HashSet::from_iter(
-                    visible_rows.iter().map(|row| Cell(row.id.clone(), col.clone())),
-                );
-
-                let current_selection = self.selection.get();
-                let next_selection =
-                    if current_selection == column_cells { HashSet::new() } else { column_cells };
-
-                self.selection.set(next_selection.clone());
-
-                if let Some(callback) = &self.on_select {
-                    (callback)(cx, next_selection);
-                }
-
                 if let Some(callback) = &self.on_sort {
                     let current_direction =
                         sort_direction_for_column(self.sort_state.get().as_ref(), col);

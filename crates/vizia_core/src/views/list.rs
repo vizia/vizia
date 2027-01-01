@@ -184,6 +184,7 @@ where
         let context_id = cx.context_id;
         cx.tree.add(entity, cx.current()).expect("Failed to add to tree");
         cx.tree.set_ignored(entity, true);
+        cx.style.update_parent_window(&cx.tree, entity);
         let scope = Scope::current().create_child();
         let content_scope = scope.create_child();
         scope.enter(|| {
@@ -317,6 +318,7 @@ impl<T: PartialEq + Clone + 'static> ListItemsBinding<T> {
         let context_id = cx.context_id;
         cx.tree.add(entity, cx.current()).expect("Failed to add to tree");
         cx.tree.set_ignored(entity, true);
+        cx.style.update_parent_window(&cx.tree, entity);
 
         let scope = Scope::current().create_child();
         let initial_values: Vec<T> = scope.enter(|| {
@@ -471,6 +473,7 @@ impl<T: PartialEq + Clone + 'static> CustomListItemsBinding<T> {
         let context_id = cx.context_id;
         cx.tree.add(entity, cx.current()).expect("Failed to add to tree");
         cx.tree.set_ignored(entity, true);
+        cx.style.update_parent_window(&cx.tree, entity);
 
         let scope = Scope::current().create_child();
         let initial_values: Vec<T> = scope.enter(|| {
