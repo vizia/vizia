@@ -707,10 +707,11 @@ impl Context {
                 self.stop_timer(timer);
             }
 
-            if self.active_wheel_scrolls.remove(entity) && self.active_wheel_scrolls.is_empty() {
-                if let Some(timer) = self.wheel_timer {
-                    self.stop_timer(timer);
-                }
+            if self.active_wheel_scrolls.remove(entity)
+                && self.active_wheel_scrolls.is_empty()
+                && let Some(timer) = self.wheel_timer
+            {
+                self.stop_timer(timer);
             }
 
             let window_entity = if self.tree.is_window(*entity) {
