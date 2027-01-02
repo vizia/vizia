@@ -712,10 +712,7 @@ impl ApplicationHandler<UserEvent> for Application {
 
         match event {
             winit::event::WindowEvent::Resized(size) => {
-                if let Some((width, height)) = resized_bounds(size, |size| window.resize(size)) {
-                    self.cx.set_window_size(window.entity, width, height);
-                    self.cx.needs_resize_redraw(window.entity);
-                }
+                sync_window_size(&mut self.cx, window, size);
                 window.window().request_redraw();
 
                 #[cfg(target_os = "windows")]
@@ -964,6 +961,12 @@ impl ApplicationHandler<UserEvent> for Application {
             }
             winit::event::WindowEvent::Occluded(_) => {}
             winit::event::WindowEvent::RedrawRequested => {
+                let winit_size = window.window().inner_size();
+                if sync_window_size(&mut self.cx, window, winit_size) {
+                    self.cx.process_style_updates();
+                    self.cx.process_visual_updates();
+                }
+
                 let _scope = vizia_core::profiling::scope("draw");
                 window.make_current();
                 if self.cx.draw(window.entity, &mut window.surface, &mut window.dirty_surface) {
@@ -1291,15 +1294,40 @@ pub fn load_default_cursors(event_loop: &ActiveEventLoop) -> HashMap<CursorIcon,
     custom_cursors
 }
 
-/// Applies a `Resized` extent through `resize` and returns the window bounds to publish.
+/// Reconciles the window size and publishes the resulting extent.
+fn sync_window_size(
+    cx: &mut BackendContext,
+    window: &mut WinState,
+    size: PhysicalSize<u32>,
+) -> bool {
+    let mut window_size = window.size;
+    let changed = apply_size(cx, window.entity, &mut window_size, size, |size| window.resize(size));
+    window.size = window_size;
+    changed
+}
+
+/// Updates the backend's window size if required and requests a redraw.
 ///
-/// Returns `None` when `resize` leaves the existing targets untouched (a zero extent), so the
-/// caller neither sets the window size nor requests a resize redraw.
-fn resized_bounds(
-    size: winit::dpi::PhysicalSize<u32>,
-    resize: impl FnOnce(winit::dpi::PhysicalSize<u32>) -> bool,
-) -> Option<(f32, f32)> {
-    resize(size).then_some((size.width as f32, size.height as f32))
+/// Returns `true` only when the window extent is non-zero and if resize applies.
+fn apply_size(
+    cx: &mut BackendContext,
+    entity: Entity,
+    window_size: &mut PhysicalSize<u32>,
+    size: PhysicalSize<u32>,
+    resize: impl FnOnce(PhysicalSize<u32>) -> bool,
+) -> bool {
+    if size.width == 0 || size.height == 0 || size == *window_size {
+        return false;
+    }
+
+    if !resize(size) {
+        return false;
+    }
+
+    *window_size = size;
+    cx.set_window_size(entity, size.width as f32, size.height as f32);
+    cx.needs_resize_redraw(entity);
+    true
 }
 
 /// Queues a file drag from the OS for its window.
@@ -1349,30 +1377,110 @@ fn send_file_drags(cx: &mut BackendContext, pending: &mut Vec<PendingFileDrag>) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::RefCell, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
     use winit::dpi::PhysicalSize;
 
-    fn resized_bounds_through_targets(size: PhysicalSize<u32>) -> Option<(f32, f32)> {
-        resized_bounds(size, |size| {
-            crate::window::resize_targets(size, |_, _| {}, |_| ()).is_some()
-        })
+    fn test_context() -> (BackendContext, Entity) {
+        let window = Entity::root();
+        let mut cx = BackendContext::new(Context::default());
+        cx.context().add_built_in_styles();
+        cx.context().tree.set_window(window, true);
+        cx.context().windows.insert(window, WindowState::default());
+        cx.add_main_window(window, &vizia_window::WindowDescription::new(), 1.0);
+        cx.set_window_size(window, 400.0, 200.0);
+        cx.context().windows.get_mut(&window).unwrap().redraw_list.clear();
+        (cx, window)
+    }
+
+    fn assert_viewport(cx: &mut BackendContext, window: Entity, expected: PhysicalSize<u32>) {
+        let bounds = cx.cache().get_bounds(window);
+        assert_eq!((bounds.w, bounds.h), (expected.width as f32, expected.height as f32));
     }
 
     #[test]
-    fn resized_bounds_skips_zero_extent() {
-        for extent in
-            [PhysicalSize::new(0, 1480), PhysicalSize::new(2320, 0), PhysicalSize::new(0, 0)]
-        {
-            assert_eq!(resized_bounds_through_targets(extent), None);
+    fn size_syncs_before_layout() {
+        for live in [PhysicalSize::new(700, 620), PhysicalSize::new(1000, 620)] {
+            let (mut cx, window) = test_context();
+            let mut size = PhysicalSize::new(400, 200);
+            let mut resize_calls = Vec::new();
+
+            assert!(apply_size(&mut cx, window, &mut size, live, |size| {
+                resize_calls.push(size);
+                true
+            }));
+
+            assert_eq!(size, live);
+            assert_eq!(resize_calls, vec![live]);
+            assert_viewport(&mut cx, window, live);
+            assert!(cx.0.windows[&window].redraw_list.contains(&window));
+
+            cx.process_style_updates();
+            cx.process_visual_updates();
+            assert_viewport(&mut cx, window, live);
         }
     }
 
     #[test]
-    fn resized_bounds_publishes_non_zero_extent() {
-        assert_eq!(
-            resized_bounds_through_targets(PhysicalSize::new(2320, 1480)),
-            Some((2320.0, 1480.0))
-        );
+    fn size_sync_skips_unchanged_extent() {
+        let (mut cx, window) = test_context();
+        let mut size = PhysicalSize::new(400, 200);
+        let resize_calls = Cell::new(0);
+
+        assert!(!apply_size(&mut cx, window, &mut size, PhysicalSize::new(400, 200), |_| {
+            resize_calls.set(resize_calls.get() + 1);
+            true
+        }));
+
+        assert_eq!(resize_calls.get(), 0);
+        assert_viewport(&mut cx, window, size);
+        assert!(cx.0.windows[&window].redraw_list.is_empty());
+    }
+
+    #[test]
+    fn size_sync_skips_zero_extent() {
+        for live in [PhysicalSize::new(0, 620), PhysicalSize::new(700, 0), PhysicalSize::new(0, 0)]
+        {
+            let (mut cx, window) = test_context();
+            let mut size = PhysicalSize::new(400, 200);
+            let resize_calls = Cell::new(0);
+
+            assert!(!apply_size(&mut cx, window, &mut size, live, |_| {
+                resize_calls.set(resize_calls.get() + 1);
+                true
+            }));
+
+            assert_eq!(resize_calls.get(), 0);
+            assert_eq!(size, PhysicalSize::new(400, 200));
+            assert_viewport(&mut cx, window, size);
+            assert!(cx.0.windows[&window].redraw_list.is_empty());
+        }
+    }
+
+    #[test]
+    fn failed_size_sync_allows_a_later_attempt() {
+        let (mut cx, window) = test_context();
+        let mut size = PhysicalSize::new(400, 200);
+        let live = PhysicalSize::new(700, 620);
+        let resize_calls = Cell::new(0);
+
+        assert!(!apply_size(&mut cx, window, &mut size, live, |_| {
+            resize_calls.set(resize_calls.get() + 1);
+            false
+        }));
+        assert_eq!(size, PhysicalSize::new(400, 200));
+        assert_viewport(&mut cx, window, size);
+        assert!(cx.0.windows[&window].redraw_list.is_empty());
+
+        assert!(apply_size(&mut cx, window, &mut size, live, |_| {
+            resize_calls.set(resize_calls.get() + 1);
+            true
+        }));
+        assert_eq!(resize_calls.get(), 2);
+        assert_eq!(size, live);
+        assert_viewport(&mut cx, window, live);
     }
 
     #[test]
