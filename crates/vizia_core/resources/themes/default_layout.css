@@ -1037,7 +1037,6 @@ tooltip {
 
 virtual-list label {
     alignment: left;
-    padding-left: 5px;
     width: 1s;
 }
 
