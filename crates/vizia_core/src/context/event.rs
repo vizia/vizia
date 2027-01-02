@@ -89,6 +89,8 @@ pub struct EventContext<'a> {
     pub(crate) next_event_id: &'a mut usize,
     pub(crate) timers: &'a mut Vec<TimerState>,
     pub(crate) running_timers: &'a mut BinaryHeap<TimerState>,
+    pub(crate) wheel_timer: &'a mut Option<Timer>,
+    pub(crate) active_wheel_scrolls: &'a mut HashSet<Entity>,
     cursor_icon_locked_by: &'a mut Option<Entity>,
     #[cfg(feature = "clipboard")]
     clipboards: &'a mut HashMap<Entity, Box<dyn ClipboardProvider>>,
@@ -134,6 +136,8 @@ impl<'a> EventContext<'a> {
             next_event_id: &mut cx.next_event_id,
             timers: &mut cx.timers,
             running_timers: &mut cx.running_timers,
+            wheel_timer: &mut cx.wheel_timer,
+            active_wheel_scrolls: &mut cx.active_wheel_scrolls,
             cursor_icon_locked_by: &mut cx.cursor_icon_locked_by,
             #[cfg(feature = "clipboard")]
             clipboards: &mut cx.clipboards,
@@ -174,6 +178,8 @@ impl<'a> EventContext<'a> {
             next_event_id: &mut cx.next_event_id,
             timers: &mut cx.timers,
             running_timers: &mut cx.running_timers,
+            wheel_timer: &mut cx.wheel_timer,
+            active_wheel_scrolls: &mut cx.active_wheel_scrolls,
             cursor_icon_locked_by: &mut cx.cursor_icon_locked_by,
             #[cfg(feature = "clipboard")]
             clipboards: &mut cx.clipboards,
